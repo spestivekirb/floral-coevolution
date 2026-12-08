@@ -155,3 +155,15 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# Private project documentation
+/docs/
+/AGENTS.md
+/GEMINI.md
+
+# Private agent configuration
+/.agents/
+/.agent/
+
+# macOS
+.DS_Store
