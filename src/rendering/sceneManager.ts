@@ -1,0 +1,276 @@
+import * as THREE from 'three';
+import { DEFAULT_SIMULATION_CONFIG } from '../shared/config.ts';
+import type {
+  DeepReadonly,
+  EntityId,
+  EntitySelection,
+  SimulationConfig,
+  SimulationSnapshot,
+} from '../shared/types.ts';
+import {
+  EnvironmentRig,
+  type LightingState,
+} from './environment/index.ts';
+import {
+  createBeeModel,
+  createFlowerModel,
+  createHiveModel,
+  ModelResourcePool,
+  SelectionHighlight,
+  updateBeeTransform,
+  type ResourcePoolStats,
+} from './models/index.ts';
+
+export interface SceneEntityCounts {
+  readonly hives: number;
+  readonly flowers: number;
+  readonly bees: number;
+}
+
+/**
+ * Headless-compatible Three.js scene synchronizer.
+ *
+ * Maintains a 1:1 mapping from simulation entity IDs to Three.js object groups,
+ * drives cosmetic day/night lighting from `snapshot.clock.timeOfDay`, and manages
+ * resource reuse/disposal without requiring a WebGL context or browser DOM.
+ */
+export class SceneSynchronizer {
+  readonly scene: THREE.Scene;
+  readonly resourcePool: ModelResourcePool;
+  readonly selectionHighlight: SelectionHighlight;
+
+  private environment: EnvironmentRig;
+  private environmentConfigSignature: string;
+  private readonly hivesGroup = new THREE.Group();
+  private readonly flowersGroup = new THREE.Group();
+  private readonly beesGroup = new THREE.Group();
+
+  private readonly hiveMeshes = new Map<EntityId, THREE.Group>();
+  private readonly flowerMeshes = new Map<EntityId, THREE.Group>();
+  private readonly beeMeshes = new Map<EntityId, THREE.Group>();
+
+  private selectedEntity: EntitySelection | null = null;
+  private disposed = false;
+
+  constructor(
+    config: DeepReadonly<SimulationConfig> = DEFAULT_SIMULATION_CONFIG,
+  ) {
+    this.scene = new THREE.Scene();
+    this.resourcePool = new ModelResourcePool();
+    this.environment = new EnvironmentRig(this.scene, config);
+    this.environmentConfigSignature = getEnvironmentSignature(config);
+
+    this.hivesGroup.name = 'hives';
+    this.flowersGroup.name = 'flowers';
+    this.beesGroup.name = 'bees';
+
+    this.scene.add(this.hivesGroup);
+    this.scene.add(this.flowersGroup);
+    this.scene.add(this.beesGroup);
+
+    this.selectionHighlight = new SelectionHighlight(this.resourcePool);
+    this.scene.add(this.selectionHighlight.mesh);
+  }
+
+  /**
+   * Synchronizes the Three.js scene with the read-only SimulationSnapshot.
+   * Adds newborn entities, removes dead entities, updates bee positions/headings,
+   * and updates cosmetic day/night lighting.
+   */
+  sync(snapshot: SimulationSnapshot): void {
+    if (this.disposed) {
+      return;
+    }
+
+    this.environment.updateLighting(snapshot.clock.timeOfDay, snapshot.config);
+
+    // 1. Synchronize hives
+    for (const [id, group] of this.hiveMeshes) {
+      if (!snapshot.hives.has(id)) {
+        this.hivesGroup.remove(group);
+        this.hiveMeshes.delete(id);
+      }
+    }
+    for (const [id, hive] of snapshot.hives) {
+      if (!this.hiveMeshes.has(id)) {
+        const model = createHiveModel(hive, this.resourcePool, snapshot.config);
+        this.hiveMeshes.set(id, model);
+        this.hivesGroup.add(model);
+      }
+    }
+
+    // 2. Synchronize flowers
+    for (const [id, group] of this.flowerMeshes) {
+      if (!snapshot.flowers.has(id)) {
+        const colorKey = group.userData.petalColorKey;
+        if (typeof colorKey === 'string') {
+          this.resourcePool.releasePetalMaterial(colorKey);
+        }
+        this.flowersGroup.remove(group);
+        this.flowerMeshes.delete(id);
+      }
+    }
+    for (const [id, flower] of snapshot.flowers) {
+      if (!this.flowerMeshes.has(id)) {
+        const model = createFlowerModel(
+          flower,
+          this.resourcePool,
+          snapshot.config,
+        );
+        this.flowerMeshes.set(id, model);
+        this.flowersGroup.add(model);
+      }
+    }
+
+    // 3. Synchronize bees
+    for (const [id, group] of this.beeMeshes) {
+      if (!snapshot.bees.has(id)) {
+        this.beesGroup.remove(group);
+        this.beeMeshes.delete(id);
+      }
+    }
+    for (const [id, bee] of snapshot.bees) {
+      let model = this.beeMeshes.get(id);
+      if (!model) {
+        model = createBeeModel(bee, this.resourcePool, snapshot.config);
+        this.beeMeshes.set(id, model);
+        this.beesGroup.add(model);
+      } else {
+        updateBeeTransform(model, bee, snapshot.config);
+      }
+    }
+
+    this.updateSelectionHighlight();
+  }
+
+  setSelectedEntity(selection: EntitySelection | null): void {
+    this.selectedEntity = selection
+      ? { kind: selection.kind, id: selection.id }
+      : null;
+    this.updateSelectionHighlight();
+  }
+
+  getSelectedEntity(): EntitySelection | null {
+    return this.selectedEntity;
+  }
+
+  /**
+   * Clears all organism meshes and per-flower materials, rebuilds environment if
+   * terrain dimensions changed, and synchronizes the new simulation world.
+   */
+  reset(snapshot: SimulationSnapshot): void {
+    if (this.disposed) {
+      return;
+    }
+
+    this.clearEntities();
+    this.selectedEntity = null;
+    this.selectionHighlight.hide();
+
+    const nextSignature = getEnvironmentSignature(snapshot.config);
+    if (nextSignature !== this.environmentConfigSignature) {
+      this.environment.dispose();
+      this.environment = new EnvironmentRig(this.scene, snapshot.config);
+      this.environmentConfigSignature = nextSignature;
+    }
+
+    this.sync(snapshot);
+  }
+
+  getPickableObjects(): readonly THREE.Object3D[] {
+    return [this.beesGroup, this.flowersGroup, this.hivesGroup];
+  }
+
+  getEntityObject(selection: EntitySelection): THREE.Group | undefined {
+    switch (selection.kind) {
+      case 'bee':
+        return this.beeMeshes.get(selection.id);
+      case 'flower':
+        return this.flowerMeshes.get(selection.id);
+      case 'hive':
+        return this.hiveMeshes.get(selection.id);
+    }
+  }
+
+  getEntityCounts(): SceneEntityCounts {
+    return {
+      hives: this.hiveMeshes.size,
+      flowers: this.flowerMeshes.size,
+      bees: this.beeMeshes.size,
+    };
+  }
+
+  getLightingState(): LightingState {
+    return this.environment.getLightingState();
+  }
+
+  getResourceStats(): ResourcePoolStats {
+    return this.resourcePool.getStats();
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.clearEntities();
+    this.selectedEntity = null;
+    this.selectionHighlight.hide();
+
+    this.scene.remove(this.hivesGroup);
+    this.scene.remove(this.flowersGroup);
+    this.scene.remove(this.beesGroup);
+    this.scene.remove(this.selectionHighlight.mesh);
+
+    this.environment.dispose();
+    this.resourcePool.dispose();
+    this.disposed = true;
+  }
+
+  private clearEntities(): void {
+    for (const group of this.hiveMeshes.values()) {
+      this.hivesGroup.remove(group);
+    }
+    this.hiveMeshes.clear();
+
+    for (const group of this.flowerMeshes.values()) {
+      this.flowersGroup.remove(group);
+    }
+    this.flowerMeshes.clear();
+    this.resourcePool.clearPetalMaterials();
+
+    for (const group of this.beeMeshes.values()) {
+      this.beesGroup.remove(group);
+    }
+    this.beeMeshes.clear();
+  }
+
+  private updateSelectionHighlight(): void {
+    if (this.selectedEntity === null) {
+      this.selectionHighlight.hide();
+      return;
+    }
+
+    const target = this.getEntityObject(this.selectedEntity);
+    if (!target) {
+      this.selectionHighlight.hide();
+      return;
+    }
+
+    if (this.selectedEntity.kind === 'bee') {
+      this.selectionHighlight.showAt(target.position, 0.55, 0);
+      return;
+    }
+
+    const footprintRadius =
+      typeof target.userData.footprintRadius === 'number'
+        ? target.userData.footprintRadius
+        : 1.0;
+    this.selectionHighlight.showAt(target.position, footprintRadius + 0.18, 0.08);
+  }
+}
+
+function getEnvironmentSignature(config: DeepReadonly<SimulationConfig>): string {
+  const { fieldWidth, fieldLength, minTerrainElevation, maxTerrainElevation } =
+    config.environment;
+  return `${fieldWidth}:${fieldLength}:${minTerrainElevation}:${maxTerrainElevation}`;
+}
