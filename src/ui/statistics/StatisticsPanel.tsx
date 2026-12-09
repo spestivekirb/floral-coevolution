@@ -619,6 +619,30 @@ export function StatisticsPanel({
                 </ResponsiveContainer>
               </div>
 
+              <div className="fc-chart-box">
+                <h4>
+                  Bee Colour Selectivity —{' '}
+                  {effectiveHiveFilter === 'all' ? 'All Bees' : effectiveHiveFilter}
+                </h4>
+                <ResponsiveContainer width="100%" height={160}>
+                  <LineChart data={beeTraitData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.12)" />
+                    <XAxis dataKey="day" stroke="#cbd5e1" />
+                    <YAxis domain={[0, 1]} stroke="#cbd5e1" />
+                    <Tooltip />
+                    <Legend />
+                    <Line
+                      type="monotone"
+                      dataKey="colorSelectivity"
+                      name="Colour Selectivity"
+                      stroke="#f472b6"
+                      dot={false}
+                      connectNulls={false}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+
               <BeeTraitsTable
                 traits={latestBeeTraits}
                 scopeLabel={
