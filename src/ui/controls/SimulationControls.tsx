@@ -62,10 +62,12 @@ export function SimulationControls({
       onRestartSameSeed(seed);
       return;
     }
-    const asNumber = Number(trimmed);
-    if (typeof seed === 'number' && Number.isFinite(asNumber) && String(asNumber) === trimmed) {
-      onRestartSameSeed(asNumber);
-      return;
+    if (/^-?\d+$/.test(trimmed)) {
+      const asNumber = Number(trimmed);
+      if (Number.isSafeInteger(asNumber)) {
+        onRestartSameSeed(asNumber);
+        return;
+      }
     }
     onRestartSameSeed(trimmed);
   };
