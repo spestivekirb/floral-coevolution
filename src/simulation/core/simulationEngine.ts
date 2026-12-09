@@ -644,6 +644,20 @@ export class FloralSimulationEngine implements SimulationEngine {
     this.stepContext = this.createStepContext();
 
     if (this.setupWorldFn) {
+      const advanceNumericIdPast = (id: EntityId): void => {
+        const match = /-(\d+)$/.exec(id);
+        const digits = match?.[1];
+        if (digits !== undefined) {
+          const parsed = Number.parseInt(digits, 10);
+          if (
+            Number.isSafeInteger(parsed) &&
+            parsed >= this.world.nextEntityNumericId
+          ) {
+            this.world.nextEntityNumericId = parsed + 1;
+          }
+        }
+      };
+
       const helpers: WorldSetupHelpers = {
         config: this.config,
         rng: this.rng,
@@ -653,21 +667,31 @@ export class FloralSimulationEngine implements SimulationEngine {
         createBee,
         addHive: (hive) => {
           this.world.hives.set(hive.id, hive);
+          advanceNumericIdPast(hive.id);
         },
         addFlower: (flower) => {
           this.world.flowers.set(flower.id, flower);
           this.flowerSpatialIndex.add(flower);
+          advanceNumericIdPast(flower.id);
         },
         addBee: (bee) => {
           this.world.bees.set(bee.id, bee);
+          advanceNumericIdPast(bee.id);
         },
       };
       this.setupWorldFn(this.world, helpers);
 
-      // Resync spatial index in case setupWorld populated world.flowers directly.
+      // Resync spatial index and monotonic ID floor in case setupWorld populated maps directly.
       this.flowerSpatialIndex.clear();
+      for (const hive of this.world.hives.values()) {
+        advanceNumericIdPast(hive.id);
+      }
       for (const flower of this.world.flowers.values()) {
         this.flowerSpatialIndex.add(flower);
+        advanceNumericIdPast(flower.id);
+      }
+      for (const bee of this.world.bees.values()) {
+        advanceNumericIdPast(bee.id);
       }
     } else {
       this.initializeHivesAndBees();
