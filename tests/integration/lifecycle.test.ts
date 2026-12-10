@@ -105,44 +105,51 @@ describe('INT-04 — Daily Lifecycle', () => {
 
     const monitor = new ContinuousInvariantMonitor();
 
-    // Advance to step 2399 (just before Day 1 boundary)
-    engine.stepMany(2399);
-    expect(engine.getSnapshot().bees.size).toBe(3);
+    // Advance to step 2099 (104.95s, just before Midnight 1 biological boundary)
+    engine.stepMany(2099);
+    const beforeMidnightSnap = engine.getSnapshot();
+    expect(beforeMidnightSnap.bees.size).toBe(3);
+    expect(beforeMidnightSnap.clock.day).toBe(1);
+    expect(beforeMidnightSnap.clock.biologicalDay).toBe(1);
+    expect(beforeMidnightSnap.clock.isPostMidnightNight).toBe(false);
 
-    // Step 2400: crosses Day 1 -> Day 2 boundary
+    // Step 2100 (105.0s): crosses Midnight 1 biological boundary (biologicalDay 1 -> 2)
     engine.step();
-    const day2Snap = engine.getSnapshot();
-    expect(day2Snap.clock.day).toBe(2);
-    expect(day2Snap.clock.stepOfDay).toBe(0);
+    const midnight1Snap = engine.getSnapshot();
+    expect(midnight1Snap.clock.day).toBe(1);
+    expect(midnight1Snap.clock.biologicalDay).toBe(2);
+    expect(midnight1Snap.clock.stepOfDay).toBe(2100);
+    expect(midnight1Snap.clock.isDark).toBe(true);
+    expect(midnight1Snap.clock.isPostMidnightNight).toBe(true);
 
     // Survival evaluation
-    expect(day2Snap.bees.has(survivorId)).toBe(true);
-    expect(day2Snap.bees.has(starvingId)).toBe(false);
-    expect(day2Snap.bees.has(newbornId)).toBe(true);
+    expect(midnight1Snap.bees.has(survivorId)).toBe(true);
+    expect(midnight1Snap.bees.has(starvingId)).toBe(false);
+    expect(midnight1Snap.bees.has(newbornId)).toBe(true);
 
     // Survivor resets & retentions
-    const surv = day2Snap.bees.get(survivorId)!;
+    const surv = midnight1Snap.bees.get(survivorId)!;
     expect(surv.dailyNectarCollected).toBe(0);
     expect(surv.pollenMemory).toBeNull();
     expect(surv.carriedNectar).toBe(3);
     expect(surv.depositedNectarCredit).toBe(4);
     expect(surv.lifetimeNectarCollected).toBe(3);
 
-    // Newborn exemption cleared for future complete days
-    expect(day2Snap.bees.get(newbornId)!.exemptFromDailySurvival).toBe(false);
+    // Newborn exemption cleared for future complete biological days
+    expect(midnight1Snap.bees.get(newbornId)!.exemptFromDailySurvival).toBe(false);
 
-    // Flower replenished to 4 daily visits
-    expect(day2Snap.flowers.get(flowerId)!.remainingNectarVisits).toBe(4);
+    // Flower replenished to 4 daily visits at midnight
+    expect(midnight1Snap.flowers.get(flowerId)!.remainingNectarVisits).toBe(4);
 
     // Hive daily counters reset, totalDepositedNectar retained
-    const hiveAfter = day2Snap.hives.get(hiveId)!;
+    const hiveAfter = midnight1Snap.hives.get(hiveId)!;
     expect(hiveAfter.dailyBirths).toBe(0);
     expect(hiveAfter.dailyDeaths).toBe(0);
     expect(hiveAfter.totalDepositedNectar).toBe(15);
 
-    // Day 1 historical snapshot captured starvation death & pre-reset counters
+    // Biological Day 1 historical snapshot captured starvation death & pre-reset counters
     const history = engine.getStatisticsHistory();
-    expect(history).toHaveLength(2); // Day 0 + Day 1
+    expect(history).toHaveLength(2); // Day 0 + Bio Day 1
     const day1Stats = history[1]!;
     expect(day1Stats.day).toBe(1);
     expect(day1Stats.beePopulation).toBe(2);
@@ -150,17 +157,28 @@ describe('INT-04 — Daily Lifecycle', () => {
     expect(day1Stats.events.beeDeaths).toBe(1);
     expect(day1Stats.hives[0]!.dailyBirths).toBe(2);
     expect(day1Stats.hives[0]!.dailyDeaths).toBe(2); // 1 prior + 1 starvation
-    expect(day2Snap.dailyEvents.beeStarvationDeaths).toBe(0);
+    expect(midnight1Snap.dailyEvents.beeStarvationDeaths).toBe(0);
 
-    expect(monitor.check(day2Snap, history)).toEqual([]);
+    expect(monitor.check(midnight1Snap, history)).toEqual([]);
 
-    // Advance across Day 2 boundary -> newborn now subject to survival requirement and starves (ECO-78)
-    engine.stepMany(2400);
-    const day3Snap = engine.getSnapshot();
-    expect(day3Snap.bees.size).toBe(0);
+    // Step 2400 (120.0s, Sunrise Day 2): lighting day advances without a biological reset
+    engine.stepMany(300);
+    const sunrise2Snap = engine.getSnapshot();
+    expect(sunrise2Snap.clock.day).toBe(2);
+    expect(sunrise2Snap.clock.biologicalDay).toBe(2);
+    expect(sunrise2Snap.clock.stepOfDay).toBe(0);
+    expect(sunrise2Snap.clock.isDark).toBe(false);
+    expect(sunrise2Snap.bees.size).toBe(2);
+    expect(engine.getStatisticsHistory()).toHaveLength(2); // no extra snapshot at sunrise
+
+    // Advance across Midnight 2 boundary (step 4500) -> newborn now subject to survival and starves (ECO-78)
+    engine.stepMany(2100);
+    const midnight2Snap = engine.getSnapshot();
+    expect(midnight2Snap.clock.biologicalDay).toBe(3);
+    expect(midnight2Snap.bees.size).toBe(0);
     const day2Stats = engine.getStatisticsHistory()[2]!;
     expect(day2Stats.events.beeStarvationDeaths).toBe(2);
-    expect(monitor.check(day3Snap, engine.getStatisticsHistory())).toEqual([]);
+    expect(monitor.check(midnight2Snap, engine.getStatisticsHistory())).toEqual([]);
   });
 });
 
