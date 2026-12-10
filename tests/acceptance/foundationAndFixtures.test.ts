@@ -197,7 +197,11 @@ describe('Phase 1 independent foundation audit (FND-01..FND-10)', () => {
     expect(cfg.environment.fieldLength).toBe(SPEC.fieldLength);
     expect(cfg.time.dayDuration).toBe(SPEC.dayDuration);
     expect(cfg.time.fixedTimestep).toBe(SPEC.fixedTimestep);
+    expect(cfg.behavior.flightSpeedMultiplier).toBe(SPEC.flightSpeedMultiplier);
     expect(derived.stepsPerDay).toBe(SPEC.stepsPerDay);
+    expect(derived.darknessStartTime).toBe(SPEC.darknessStartTime);
+    expect(derived.midnightTime).toBe(SPEC.midnightTime);
+    expect(derived.midnightStepOfDay).toBe(SPEC.midnightStepOfDay);
     expect(derived.initialFlowerPopulation).toBe(SPEC.initialFlowers);
     expect(derived.initialBeePopulation).toBe(SPEC.initialBees);
     expect(derived.maxTotalBees).toBe(SPEC.maxTotalBees);
@@ -220,6 +224,15 @@ describe('Phase 1 independent foundation audit (FND-01..FND-10)', () => {
     ).toThrow();
     expect(() =>
       createSimulationConfig({ reproduction: { minGeneticCompatibility: 0.9, maxGeneticCompatibility: 0.5 } }),
+    ).toThrow();
+    expect(() =>
+      createSimulationConfig({ behavior: { flightSpeedMultiplier: 0 } }),
+    ).toThrow();
+    expect(() =>
+      createSimulationConfig({ behavior: { flightSpeedMultiplier: -2 } }),
+    ).toThrow();
+    expect(() =>
+      createSimulationConfig({ behavior: { flightSpeedMultiplier: Number.NaN } }),
     ).toThrow();
   });
 
