@@ -116,13 +116,18 @@ export function createBeeModel(
 }
 
 /**
- * Updates a bee model's 3D world position and facing orientation from read-only state.
+ * Updates a bee model's 3D world position, visibility, and facing orientation
+ * from read-only state. Bees resting inside their hive are hidden while their
+ * mesh remains pooled in the scene synchronizer.
  */
 export function updateBeeTransform(
   beeGroup: THREE.Group,
   bee: ReadonlyBee,
   config: DeepReadonly<SimulationConfig> = DEFAULT_SIMULATION_CONFIG,
 ): void {
+  const isRestingInHive = bee.state === 'resting_in_hive';
+  beeGroup.visible = !isRestingInHive;
+
   const terrainY = getTerrainElevation(bee.position.x, bee.position.z, config);
   const hoverHeight =
     bee.state === 'handling_flower'

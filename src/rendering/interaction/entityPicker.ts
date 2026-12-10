@@ -33,12 +33,31 @@ export function findEntitySelectionFromObject(
 }
 
 /**
- * Extracts the nearest selectable entity from raycaster intersections.
+ * Returns true if `object` and every ancestor up to the scene root are visible.
+ */
+export function isObjectVisible(object: THREE.Object3D | null): boolean {
+  let current: THREE.Object3D | null = object;
+  while (current !== null) {
+    if (!current.visible) {
+      return false;
+    }
+    current = current.parent;
+  }
+  return true;
+}
+
+/**
+ * Extracts the nearest visible selectable entity from raycaster intersections.
+ * Skips hidden objects (such as bees resting inside a hive) so overlapping
+ * visible entities (such as the hive itself) are reliably selected.
  */
 export function pickEntityFromIntersections(
   intersections: readonly THREE.Intersection[],
 ): EntitySelection | null {
   for (const hit of intersections) {
+    if (!isObjectVisible(hit.object)) {
+      continue;
+    }
     const selection = findEntitySelectionFromObject(hit.object);
     if (selection !== null) {
       return selection;
