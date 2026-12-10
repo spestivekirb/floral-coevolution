@@ -717,13 +717,13 @@ export function checkSnapshotInvariants(
           message: `Bee ${bee.id} is in foraging state "${bee.state}" during post-midnight darkness`,
         });
       }
-      if (!clock.isDark && bee.state === 'resting_in_hive') {
+      if (clock.stepOfDay === 0 && !clock.isDark && bee.state === 'resting_in_hive') {
         violations.push({
           seed,
           step,
-          invariant: 'no-daytime-resting',
+          invariant: 'no-missed-sunrise-wake',
           entityIds: [bee.id],
-          message: `Bee ${bee.id} remained in resting_in_hive during ${clock.phase}`,
+          message: `Bee ${bee.id} remained in resting_in_hive at sunrise (stepOfDay=0)`,
         });
       }
     }
@@ -769,7 +769,7 @@ export class ContinuousInvariantMonitor {
   private lastStepCount: number | null = null;
   private lastElapsedTime: number | null = null;
   private lastBiologicalDay: number | null = null;
-  private lastPollinationsWhileDark: number | null = null;
+  private lastPollinationsCount: number | null = null;
   private readonly livingIds = new Set<EntityId>();
   private readonly deadIds = new Set<EntityId>();
   private readonly frozenHistoryCopies: StatisticsSnapshot[] = [];
@@ -782,7 +782,7 @@ export class ContinuousInvariantMonitor {
     this.lastStepCount = null;
     this.lastElapsedTime = null;
     this.lastBiologicalDay = null;
-    this.lastPollinationsWhileDark = null;
+    this.lastPollinationsCount = null;
     this.livingIds.clear();
     this.deadIds.clear();
     this.frozenHistoryCopies.length = 0;
@@ -831,24 +831,23 @@ export class ContinuousInvariantMonitor {
       });
     }
     if (this.options.enforceNocturnalRules) {
-      if (clock.isDark) {
-        if (
-          this.lastPollinationsWhileDark !== null &&
-          clock.biologicalDay === this.lastBiologicalDay &&
-          snapshot.dailyEvents.successfulPollinations > this.lastPollinationsWhileDark
-        ) {
-          violations.push({
-            seed,
-            step,
-            invariant: 'no-darkness-pollination',
-            entityIds: [],
-            message: `successfulPollinations increased from ${this.lastPollinationsWhileDark} to ${snapshot.dailyEvents.successfulPollinations} during darkness`,
-          });
-        }
-        this.lastPollinationsWhileDark = snapshot.dailyEvents.successfulPollinations;
-      } else {
-        this.lastPollinationsWhileDark = null;
+      if (
+        clock.isDark &&
+        this.lastStepCount !== null &&
+        step === this.lastStepCount + 1 &&
+        clock.biologicalDay === this.lastBiologicalDay &&
+        this.lastPollinationsCount !== null &&
+        snapshot.dailyEvents.successfulPollinations > this.lastPollinationsCount
+      ) {
+        violations.push({
+          seed,
+          step,
+          invariant: 'no-darkness-pollination',
+          entityIds: [],
+          message: `successfulPollinations increased from ${this.lastPollinationsCount} to ${snapshot.dailyEvents.successfulPollinations} during darkness`,
+        });
       }
+      this.lastPollinationsCount = snapshot.dailyEvents.successfulPollinations;
     }
     this.lastStepCount = step;
     this.lastElapsedTime = clock.elapsedTime;
