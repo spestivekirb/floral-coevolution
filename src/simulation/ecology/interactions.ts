@@ -6,6 +6,10 @@ import type {
   Vec2,
 } from '../../shared/types.ts';
 import {
+  hasMetDailySurvivalQuota,
+  shouldBeginPredictiveNightReturn,
+} from '../behavior/nocturnal.ts';
+import {
   calculateFlowerReproductionProbability,
   calculateNectarExtractionProbability,
   calculatePollenPickupProbability,
@@ -38,6 +42,7 @@ export interface FlowerReproductionResult {
   readonly spaceFailed: boolean;
   readonly probability: number;
   readonly reason:
+    | 'darkness'
     | 'no_pollen'
     | 'self_pollination'
     | 'probability_failed'
@@ -151,6 +156,18 @@ export function attemptFlowerReproduction(
   ctx: EcologyStepContext,
   genetics: EcologyGeneticsProvider,
 ): FlowerReproductionResult {
+  // Nighttime pollination restriction (§8): evaluated at visit resolution time
+  // without consuming RNG or updating pollination/failure counters.
+  if (ctx.world.clock.isDark) {
+    return {
+      attempted: false,
+      succeeded: false,
+      spaceFailed: false,
+      probability: 0,
+      reason: 'darkness',
+    };
+  }
+
   const memory = bee.pollenMemory;
   if (memory === null || !memory.hasPollen) {
     return {
@@ -284,15 +301,35 @@ export function resolveFlowerVisit(
   };
   bee.lastVisitedFlowerId = flower.id;
 
-  // Step 5: Clear visit handling state and evaluate return-to-hive threshold
+  // Step 5: Clear visit handling state and evaluate daytime/nocturnal return rules
   bee.targetFlowerId = null;
   bee.exploreTarget = null;
   bee.handlingRemaining = 0;
 
-  const returnedToHive =
+  const { clock } = ctx.world;
+  const quotaMet = hasMetDailySurvivalQuota(bee, ctx.config);
+  const hitCarryThreshold =
     bee.carriedNectar + FLOAT_EPSILON >=
     ctx.config.nectar.beeReturnToHiveThreshold;
-  bee.state = returnedToHive ? 'returning_to_hive' : 'searching';
+  const hive = ctx.world.hives.get(bee.hiveId);
+  const predictiveNightReturn =
+    hive !== undefined &&
+    shouldBeginPredictiveNightReturn(bee, hive, clock, ctx.config);
+
+  const shouldReturnForNight =
+    clock.isPostMidnightNight ||
+    (clock.isDark && quotaMet) ||
+    predictiveNightReturn;
+
+  if (shouldReturnForNight) {
+    bee.state = 'returning_to_hive_for_night';
+  } else if (hitCarryThreshold) {
+    bee.state = 'returning_to_hive';
+  } else {
+    bee.state = 'searching';
+  }
+
+  const returnedToHive = shouldReturnForNight || hitCarryThreshold;
 
   return {
     nectar,
@@ -317,6 +354,7 @@ export function resolveHiveDeposit(
   hive: Hive,
   ctx: EcologyStepContext,
   genetics: EcologyGeneticsProvider,
+  isNightReturn = false,
 ): HiveDepositResolutionResult {
   const depositedNectar = bee.carriedNectar;
   if (depositedNectar > 0) {
@@ -371,8 +409,16 @@ export function resolveHiveDeposit(
     }
   }
 
-  // Resume foraging immediately after completing deposition.
-  bee.state = 'searching';
+  // Enter resting_in_hive on night returns or nocturnal deposits when quota is met / post-midnight;
+  // otherwise resume foraging immediately.
+  const { clock } = ctx.world;
+  const shouldRestInHive =
+    isNightReturn ||
+    (clock.isDark &&
+      (clock.isPostMidnightNight ||
+        hasMetDailySurvivalQuota(bee, ctx.config)));
+
+  bee.state = shouldRestInHive ? 'resting_in_hive' : 'searching';
   bee.targetFlowerId = null;
   bee.exploreTarget = null;
   bee.handlingRemaining = 0;
