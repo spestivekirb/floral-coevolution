@@ -95,6 +95,8 @@ export interface CompletedFlowerVisit {
 export interface CompletedHiveDeposit {
   readonly bee: Bee;
   readonly hive: Hive;
+  /** True when the bee arrived from a nocturnal return (`returning_to_hive_for_night`). */
+  readonly isNightReturn: boolean;
 }
 
 /** Aggregated interaction triggers produced by stage 4 bee behaviour updates. */

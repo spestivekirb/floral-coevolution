@@ -5,7 +5,11 @@ import type {
   EcologyStepDelegate,
 } from './contracts.ts';
 import { resolveFlowerVisit, resolveHiveDeposit } from './interactions.ts';
-import { processDailyBoundary, processExpiredLifespans } from './lifecycle.ts';
+import {
+  processDailyBoundary,
+  processExpiredLifespans,
+  processSunrise,
+} from './lifecycle.ts';
 
 /**
  * Creates the EcologyStepDelegate consumed by the simulation core to execute
@@ -27,8 +31,8 @@ export function createEcologyStepDelegate(
       processDailyBoundary(ctx, captureDailySnapshot);
     },
 
-    processSunrise(_ctx: EcologyStepContext): void {
-      // No-op stub; sunrise wake/transition logic implemented in Stage B.
+    processSunrise(ctx: EcologyStepContext): void {
+      processSunrise(ctx);
     },
 
     updateBeesAndInteractions(ctx: EcologyStepContext): void {
@@ -45,11 +49,11 @@ export function createEcologyStepDelegate(
       }
 
       // Stage 6: Resolve completed hive deposits and bee reproduction
-      for (const { bee, hive } of completedDeposits) {
+      for (const { bee, hive, isNightReturn } of completedDeposits) {
         if (!ctx.world.bees.has(bee.id) || !ctx.world.hives.has(hive.id)) {
           continue;
         }
-        resolveHiveDeposit(bee, hive, ctx, genetics);
+        resolveHiveDeposit(bee, hive, ctx, genetics, isNightReturn);
       }
     },
   };
@@ -94,5 +98,6 @@ export {
   LIFESPAN_EPSILON,
   processDailyBoundary,
   processExpiredLifespans,
+  processSunrise,
   resetDailyEventCounters,
 } from './lifecycle.ts';
