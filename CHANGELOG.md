@@ -29,12 +29,12 @@ All notable changes to **Floral Coevolution** are documented in this file.
 ### Day/Night Cycle
 - Configurable 120-second day with dawn, daylight, sunset and darkness.
 - Predictive hive returns based on flight speed and distance.
-- Emergency nighttime foraging for bees below their survival quota.
+- Nighttime foraging for bees below their survival quota, with a midnight cutoff for all foraging until sunrise.
 - Immediate nighttime hive return upon satisfying the survival quota.
 - Midnight survival evaluation and nectar replenishment.
 - Pollination restricted to non-nighttime periods.
 - Overnight hive resting and sunrise departure.
-- Increased baseline bee flight speed to support daily foraging and hive returns.
+- Configurable bee flight speed multiplier, defaulting to 3×.
 
 ### Visualization and Interaction
 - Procedural 3D terrain, bees, flowers and hives.
