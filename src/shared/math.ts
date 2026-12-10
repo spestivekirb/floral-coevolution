@@ -119,7 +119,91 @@ export function getWorldDetectionRadius(
 }
 
 /**
- * Determines the cosmetic lighting phase for a given timeOfDay in [0, dayDuration).
+ * Returns the timeOfDay (in simulated seconds) when darkness/night begins.
+ * Formula: dawnDuration + daylightDuration + sunsetDuration (default 90s).
+ */
+export function getDarknessStartTime(
+  config: SimulationConfig = DEFAULT_SIMULATION_CONFIG,
+): number {
+  const { dawnDuration, daylightDuration, sunsetDuration } = config.time;
+  return dawnDuration + daylightDuration + sunsetDuration;
+}
+
+/**
+ * Returns the timeOfDay (in simulated seconds) of midnight (midpoint of night).
+ * Formula: darknessStartTime + nightDuration / 2 (default 105s).
+ */
+export function getMidnightTime(
+  config: SimulationConfig = DEFAULT_SIMULATION_CONFIG,
+): number {
+  return getDarknessStartTime(config) + config.time.nightDuration / 2;
+}
+
+/**
+ * Returns the exact integer step index in [0, stepsPerDay - 1] corresponding
+ * to midnight (default 2100). Wraps to 0 when `nightDuration === 0`.
+ */
+export function getMidnightStepOfDay(
+  config: SimulationConfig = DEFAULT_SIMULATION_CONFIG,
+): number {
+  const stepsPerDay = Math.round(
+    config.time.dayDuration / config.time.fixedTimestep,
+  );
+  if (config.time.nightDuration <= 0) {
+    return 0;
+  }
+  const rawStep = Math.round(
+    getMidnightTime(config) / config.time.fixedTimestep,
+  );
+  return ((rawStep % stepsPerDay) + stepsPerDay) % stepsPerDay;
+}
+
+/**
+ * Returns remaining simulated seconds until darkness begins for a given
+ * `timeOfDay`, or `0` once darkness has begun.
+ */
+export function getTimeUntilDarkness(
+  timeOfDay: number,
+  config: SimulationConfig = DEFAULT_SIMULATION_CONFIG,
+): number {
+  const { dayDuration } = config.time;
+  const normalized = ((timeOfDay % dayDuration) + dayDuration) % dayDuration;
+  return Math.max(0, getDarknessStartTime(config) - normalized);
+}
+
+/**
+ * Returns true if `timeOfDay` falls within the night/darkness window.
+ */
+export function isDarkTime(
+  timeOfDay: number,
+  config: SimulationConfig = DEFAULT_SIMULATION_CONFIG,
+): boolean {
+  if (config.time.nightDuration <= 0) {
+    return false;
+  }
+  const { dayDuration } = config.time;
+  const normalized = ((timeOfDay % dayDuration) + dayDuration) % dayDuration;
+  return normalized >= getDarknessStartTime(config);
+}
+
+/**
+ * Returns true if `timeOfDay` falls within the post-midnight dark window
+ * (`[midnightTime, dayDuration)`) before sunrise.
+ */
+export function isPostMidnightTime(
+  timeOfDay: number,
+  config: SimulationConfig = DEFAULT_SIMULATION_CONFIG,
+): boolean {
+  if (config.time.nightDuration <= 0) {
+    return false;
+  }
+  const { dayDuration } = config.time;
+  const normalized = ((timeOfDay % dayDuration) + dayDuration) % dayDuration;
+  return normalized >= getMidnightTime(config);
+}
+
+/**
+ * Determines the lighting phase for a given timeOfDay in [0, dayDuration).
  */
 export function getDayPhase(
   timeOfDay: number,
@@ -142,8 +226,9 @@ export function getDayPhase(
 }
 
 /**
- * Computes an exact SimulationClock from an integer stepCount so daily
- * boundaries never accumulate floating-point drift across fixed timesteps.
+ * Computes an exact SimulationClock from an integer stepCount so lighting
+ * sunrise boundaries and biological midnight boundaries never accumulate
+ * floating-point drift across fixed timesteps.
  */
 export function computeSimulationClock(
   stepCount: number,
@@ -157,13 +242,30 @@ export function computeSimulationClock(
   const stepOfDay = stepCount % stepsPerDay;
   const elapsedTime = stepCount * config.time.fixedTimestep;
   const timeOfDay = stepOfDay * config.time.fixedTimestep;
+  const phase = getDayPhase(timeOfDay, config);
+
+  const midnightStepOfDay = getMidnightStepOfDay(config);
+  const completedBiologicalDays =
+    midnightStepOfDay > 0
+      ? stepCount >= midnightStepOfDay
+        ? Math.floor((stepCount - midnightStepOfDay) / stepsPerDay) + 1
+        : 0
+      : completedDays;
+  const isDark = phase === 'night';
+  const isPostMidnightNight =
+    config.time.nightDuration > 0 &&
+    midnightStepOfDay > 0 &&
+    stepOfDay >= midnightStepOfDay;
 
   return {
     stepCount,
     stepOfDay,
     elapsedTime,
     day: completedDays + 1,
+    biologicalDay: completedBiologicalDays + 1,
     timeOfDay,
-    phase: getDayPhase(timeOfDay, config),
+    phase,
+    isDark,
+    isPostMidnightNight,
   };
 }

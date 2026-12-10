@@ -104,6 +104,9 @@ describe('deriveSimulationConfig', () => {
     expect(derived.maxDailyBeeBirths).toBe(60);
     expect(derived.referenceFlowerWidth).toBe(2);
     expect(derived.stepsPerDay).toBe(2400);
+    expect(derived.darknessStartTime).toBe(90);
+    expect(derived.midnightTime).toBe(105);
+    expect(derived.midnightStepOfDay).toBe(2100);
     expect(derived.flowerLifespanSeconds).toBe(360);
     expect(derived.beeMaxLifespanSeconds).toBe(600);
     expect(derived.minWorldFlightSpeed).toBeCloseTo(0.9, 10);
@@ -164,8 +167,26 @@ describe('deriveSimulationConfig', () => {
     expect(derived.initialBeePopulation).toBe(40);
     expect(derived.maxTotalBees).toBe(160);
     expect(derived.stepsPerDay).toBe(1200);
+    expect(derived.darknessStartTime).toBe(45);
+    expect(derived.midnightTime).toBe(52.5);
+    expect(derived.midnightStepOfDay).toBe(1050);
     expect(derived.flowerLifespanSeconds).toBe(180);
     expect(derived.beeMaxLifespanSeconds).toBe(300);
+
+    // Zero-night configuration wraps midnightStepOfDay to 0
+    const noNight = createSimulationConfig({
+      time: {
+        dayDuration: 120,
+        dawnDuration: 10,
+        daylightDuration: 100,
+        sunsetDuration: 10,
+        nightDuration: 0,
+      },
+    });
+    const derivedNoNight = deriveSimulationConfig(noNight);
+    expect(derivedNoNight.darknessStartTime).toBe(120);
+    expect(derivedNoNight.midnightTime).toBe(120);
+    expect(derivedNoNight.midnightStepOfDay).toBe(0);
   });
 });
 

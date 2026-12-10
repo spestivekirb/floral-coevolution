@@ -595,6 +595,17 @@ export function deriveSimulationConfig(
       behavior.dailyTravelDistancePerSpeedLevel * genetics.bee.flightSpeedMax) *
     behavior.flightSpeedMultiplier;
 
+  const stepsPerDay = Math.round(time.dayDuration / time.fixedTimestep);
+  const darknessStartTime =
+    time.dawnDuration + time.daylightDuration + time.sunsetDuration;
+  const midnightTime = darknessStartTime + time.nightDuration / 2;
+  const midnightStepOfDay =
+    time.nightDuration <= 0
+      ? 0
+      : ((Math.round(midnightTime / time.fixedTimestep) % stepsPerDay) +
+          stepsPerDay) %
+        stepsPerDay;
+
   return {
     initialFlowerPopulation:
       population.initialFlowerPatches * population.flowersPerInitialPatch,
@@ -603,7 +614,10 @@ export function deriveSimulationConfig(
     maxDailyBeeBirths: population.hiveCount * population.maxDailyBirthsPerHive,
     referenceFlowerWidth:
       environment.petalSizeToWidthFactor * environment.referencePetalSize,
-    stepsPerDay: Math.round(time.dayDuration / time.fixedTimestep),
+    stepsPerDay,
+    darknessStartTime,
+    midnightTime,
+    midnightStepOfDay,
     flowerLifespanSeconds: lifespan.flowerLifespanDays * time.dayDuration,
     beeMaxLifespanSeconds: lifespan.beeMaxLifespanDays * time.dayDuration,
     minWorldFlightSpeed: minDailyTravel / time.dayDuration,

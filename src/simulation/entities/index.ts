@@ -8,6 +8,7 @@
 import { DEFAULT_SIMULATION_CONFIG } from '../../shared/config.ts';
 import type {
   Bee,
+  BeeBehaviorState,
   BeeGenome,
   DailyEventCounters,
   EntityId,
@@ -195,11 +196,12 @@ export interface CreateBeeParams {
    */
   readonly exemptFromDailySurvival?: boolean;
   readonly heading?: number;
+  readonly state?: BeeBehaviorState;
 }
 
 /**
  * Creates a living bee entity starting at age zero with zero carried nectar,
- * zero reproduction credit, and searching behavioural state (DESIGN.md §5.3, §9).
+ * zero reproduction credit, and searching behavioural state (or provided initial state).
  */
 export function createBee(params: CreateBeeParams): Bee {
   const birthTime = params.birthTime ?? 0;
@@ -215,7 +217,7 @@ export function createBee(params: CreateBeeParams): Bee {
     age: 0,
     position: cloneVec2(params.position),
     heading: params.heading ?? 0,
-    state: 'searching',
+    state: params.state ?? 'searching',
     targetFlowerId: null,
     exploreTarget: null,
     handlingRemaining: 0,

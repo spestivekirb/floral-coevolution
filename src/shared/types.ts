@@ -103,7 +103,9 @@ export type BeeBehaviorState =
   | 'travelling_to_flower'
   | 'handling_flower'
   | 'returning_to_hive'
-  | 'depositing';
+  | 'returning_to_hive_for_night'
+  | 'depositing'
+  | 'resting_in_hive';
 
 /**
  * Pollen memory retained from the most recently visited flower during
@@ -181,16 +183,27 @@ export interface Hive {
 export interface SimulationClock {
   /** Total fixed simulation steps executed (authoritative integer time base). */
   stepCount: number;
-  /** Current step index within the current day, in [0, stepsPerDay - 1]. */
+  /** Current step index within the current lighting cycle, in [0, stepsPerDay - 1]. */
   stepOfDay: number;
   /** Total elapsed simulated time in seconds, derived as stepCount * fixedTimestep. */
   elapsedTime: number;
-  /** Current simulated day (1-indexed). */
+  /** Current lighting cycle day (1-indexed, increments at sunrise stepOfDay === 0). */
   day: number;
-  /** Elapsed simulated seconds within the current day, in [0, dayDuration). */
+  /**
+   * Current biological accounting day (1-indexed, increments at each midnight).
+   * Under default 120s lighting cycles with midnight at 105s:
+   *   [0, 105s) -> biologicalDay 1
+   *   [105s, 225s) -> biologicalDay 2, etc.
+   */
+  biologicalDay: number;
+  /** Elapsed simulated seconds within the current lighting cycle, in [0, dayDuration). */
   timeOfDay: number;
-  /** Current cosmetic lighting phase derived from timeOfDay. */
+  /** Current lighting phase derived from timeOfDay. */
   phase: DayPhase;
+  /** True during the darkness/night phase (`timeOfDay >= darknessStartTime`). */
+  isDark: boolean;
+  /** True during the post-midnight dark window before sunrise (`timeOfDay >= midnightTime`). */
+  isPostMidnightNight: boolean;
 }
 
 /** Per-day biological event counters captured before daily resets. */
@@ -477,6 +490,9 @@ export interface DerivedSimulationConfig {
   readonly maxDailyBeeBirths: number;
   readonly referenceFlowerWidth: number;
   readonly stepsPerDay: number;
+  readonly darknessStartTime: number;
+  readonly midnightTime: number;
+  readonly midnightStepOfDay: number;
   readonly flowerLifespanSeconds: number;
   readonly beeMaxLifespanSeconds: number;
   readonly minWorldFlightSpeed: number;
