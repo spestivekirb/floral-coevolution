@@ -81,6 +81,7 @@ export interface EcologyStepDelegate {
     ctx: EcologyStepContext,
     captureDailySnapshot: () => void,
   ): void;
+  processSunrise(ctx: EcologyStepContext): void;
   updateBeesAndInteractions(ctx: EcologyStepContext): void;
 }
 

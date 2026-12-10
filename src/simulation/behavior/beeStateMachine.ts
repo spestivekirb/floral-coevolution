@@ -216,6 +216,12 @@ export function updateBeeBehaviorAndMovement(
 
       return { completedDeposit: { bee, hive } };
     }
+
+    case 'returning_to_hive_for_night':
+    case 'resting_in_hive': {
+      // Minimal exhaustiveness stub; full nocturnal behaviour implemented in Stage B.
+      return {};
+    }
   }
 }
 

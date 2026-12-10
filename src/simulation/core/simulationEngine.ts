@@ -191,7 +191,17 @@ function freezeHive(hive: Hive): ReadonlyHive {
 }
 
 function freezeClock(clock: SimulationClock): ReadonlySimulationClock {
-  return Object.freeze({ ...clock });
+  return Object.freeze({
+    stepCount: clock.stepCount,
+    stepOfDay: clock.stepOfDay,
+    elapsedTime: clock.elapsedTime,
+    day: clock.day,
+    biologicalDay: clock.biologicalDay,
+    timeOfDay: clock.timeOfDay,
+    phase: clock.phase,
+    isDark: clock.isDark,
+    isPostMidnightNight: clock.isPostMidnightNight,
+  });
 }
 
 function freezeDailyEvents(
@@ -414,6 +424,9 @@ function createFallbackEcologyDelegate(): EcologyStepDelegate {
       }
       ctx.world.dailyEvents = createEmptyDailyEventCounters();
     },
+    processSunrise(): void {
+      // No-op when ecology delegate is not injected.
+    },
     updateBeesAndInteractions(): void {
       // No-op when ecology delegate is not injected.
     },
@@ -499,12 +512,19 @@ export class FloralSimulationEngine implements SimulationEngine {
     // Stage 2: Process expired lifespans (independent of daily boundaries).
     this.ecology.processExpiredLifespans(this.stepContext);
 
-    // Stage 3: Process daily boundary exactly once per day when stepOfDay === 0.
-    if (this.world.clock.stepCount > 0 && this.world.clock.stepOfDay === 0) {
-      const completedDay = this.world.clock.day - 1;
+    // Stage 3: Process biological midnight boundary or lighting sunrise boundary.
+    const { stepCount, stepOfDay } = this.world.clock;
+    const midnightStepOfDay = this.derivedConfig.midnightStepOfDay;
+
+    if (stepCount > 0 && stepOfDay === midnightStepOfDay) {
+      const completedBiologicalDay = this.world.clock.biologicalDay - 1;
       this.ecology.processDailyBoundary(this.stepContext, () => {
-        this.recordStatisticsSnapshot(completedDay);
+        this.recordStatisticsSnapshot(completedBiologicalDay);
       });
+    }
+
+    if (stepCount > 0 && stepOfDay === 0 && midnightStepOfDay !== 0) {
+      this.ecology.processSunrise(this.stepContext);
     }
 
     // Stages 4–6: Update bee FSM, movement, flower visits, and hive deposits.
@@ -901,9 +921,10 @@ export class FloralSimulationEngine implements SimulationEngine {
           genome: workerGenome,
           position: hive.position,
           birthTime: 0,
-          // Initial workers are subject to the day 1 survival check (DESIGN.md §10.2).
+          // Initial workers are subject to the first midnight survival check.
           exemptFromDailySurvival: false,
           heading: this.rng.nextFloat(0, Math.PI * 2),
+          state: 'searching',
         });
         this.world.bees.set(beeId, bee);
       }
@@ -1162,6 +1183,8 @@ export class FloralSimulationEngine implements SimulationEngine {
         // Newborn bees are exempt from daily survival check on their partial birth day.
         exemptFromDailySurvival: true,
         heading: this.rng.nextFloat(0, Math.PI * 2),
+        // Newborns born during darkness rest inside the hive until sunrise.
+        state: this.world.clock.isDark ? 'resting_in_hive' : 'searching',
       });
       this.world.bees.set(beeId, bee);
       hive.dailyBirths += 1;

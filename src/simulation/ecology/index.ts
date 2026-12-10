@@ -27,6 +27,10 @@ export function createEcologyStepDelegate(
       processDailyBoundary(ctx, captureDailySnapshot);
     },
 
+    processSunrise(_ctx: EcologyStepContext): void {
+      // No-op stub; sunrise wake/transition logic implemented in Stage B.
+    },
+
     updateBeesAndInteractions(ctx: EcologyStepContext): void {
       // Stage 4: Update bee behaviour FSM and movement
       const { completedVisits, completedDeposits } =

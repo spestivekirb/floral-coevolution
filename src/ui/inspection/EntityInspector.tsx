@@ -25,7 +25,9 @@ const BEHAVIOR_LABELS: Record<BeeBehaviorState, string> = {
   travelling_to_flower: 'Travelling to flower',
   handling_flower: 'Handling flower',
   returning_to_hive: 'Returning to hive',
+  returning_to_hive_for_night: 'Returning to hive (night)',
   depositing: 'Depositing nectar',
+  resting_in_hive: 'Resting in hive',
 };
 
 function formatRgb(color: RgbColor): string {

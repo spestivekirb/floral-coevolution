@@ -29,9 +29,9 @@ describe('movement mechanics (SIM-19..SIM-22)', () => {
     );
 
     const cases: ReadonlyArray<{ speedGene: number; expectedDistance: number }> = [
-      { speedGene: 1, expectedDistance: 36 },
-      { speedGene: 5, expectedDistance: 100 }, // 50 reference flower widths
-      { speedGene: 10, expectedDistance: 180 },
+      { speedGene: 1, expectedDistance: 108 },
+      { speedGene: 5, expectedDistance: 300 },
+      { speedGene: 10, expectedDistance: 540 },
     ];
 
     for (const { speedGene, expectedDistance } of cases) {
@@ -71,7 +71,7 @@ describe('movement mechanics (SIM-19..SIM-22)', () => {
     );
     expect(singleStep5.arrived).toBe(false);
     expect(singleStep5.heading).toBeCloseTo(0, 12);
-    expect(singleStep5.position.x - 10).toBeCloseTo((100 / 120) * 0.05, 12);
+    expect(singleStep5.position.x - 10).toBeCloseTo((300 / 120) * 0.05, 12);
   });
 
   it('SIM-20: target arrival snaps cleanly to target with no overshooting', () => {
