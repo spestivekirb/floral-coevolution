@@ -86,6 +86,17 @@
   font-variant-numeric: tabular-nums;
 }
 
+.fc-clock-bio-day {
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(51, 65, 85, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #e2e8f0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .fc-clock-time {
   color: #cbd5e1;
   font-variant-numeric: tabular-nums;
@@ -303,6 +314,16 @@
 .fc-member-meta {
   color: #94a3b8;
   font-size: 0.72rem;
+}
+
+.fc-resting-notice {
+  padding: 0.5rem 0.65rem;
+  border-radius: 6px;
+  background: rgba(99, 102, 241, 0.16);
+  border: 1px solid rgba(129, 140, 248, 0.35);
+  color: #e0e7ff;
+  font-size: 0.8rem;
+  line-height: 1.4;
 }
 
 .fc-empty-notice {
