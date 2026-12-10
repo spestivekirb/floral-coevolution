@@ -1,74 +1,34 @@
-# Floral Coevolution — Version 1 (V1)
+# Floral Coevolution (V1)
 
-**Floral Coevolution (V1)** is a browser-based, interactive 3D simulation of evolutionary interactions between flowering plants and bee colonies. Built with TypeScript, React, Three.js, Recharts, and Vite, the entire simulation runs client-side with deterministic seeded execution and real-time evolutionary analytics.
+Floral Coevolution is a client-side 3D simulation of coevolution between flowering plants and bee colonies. Evolutionary dynamics—including colour specialization, morphological matching between bees and flowers, foraging speed trade-offs, spatial competition, and colony persistence or extinction—emerge from individual inheritance, mutation, resource constraints, foraging, pollination, and survival without explicit fitness scores.
 
 ![Floral Coevolution V1 daytime simulation](screenshots/v1-coevolution-daytime.png)
 
-## Overview
+## Biological Model
 
-In Floral Coevolution V1, flowers and bees inherit explicit genetic traits governed by strict resource budgets. Evolutionary dynamics—such as colour specialization, morphological matching between bee proboscises/body widths and flower corollas, foraging speed trade-offs, and colony persistence—emerge purely from individual foraging, pollination, mutation, competition, and natural selection rather than hardcoded fitness scores.
+- **Genetic Resource Budgets**
+  - **Flowers:** Each flower inherits a 20-point weighted physical budget (`petalSize + corollaDepth + corollaWidth + 2 × nectarProduction = 20`, with `petalSize`, `corollaDepth`, `corollaWidth` in `1–10` and `nectarProduction` in `1–3`), a separate reproductive budget (`pollenProduction + reproductiveInvestment = 1`, where `pollenProduction = 1 - reproductiveInvestment`), and independent RGB colour genes (`0–255`).
+  - **Bees:** Each bee inherits a 20-point equal-cost physical budget (`proboscisLength + bodyWidth + flightSpeed + detectionRadius = 20`, each in `1–10`), a preferred RGB colour (`0–255`), and `colorSelectivity` (`0–1`).
+  - Crossover and mutation strictly preserve weighted budgets and trait bounds.
+- **Foraging, Nectar Extraction & Pollination**
+  - Bees detect eligible flowers within their genetically scaled detection radius (`5–30` world units) and select targets probabilistically using weighted colour similarity (`0.6`) and normalized petal size (`0.4`).
+  - Nectar extraction (`min(1, proboscisLength / corollaDepth) × (1 - |bodyWidth - corollaWidth| / 9)`) and pollen pickup (`pollenProduction × widthCompatibility`) resolve independently once per completed 1-second flower visit. Each flower supplies up to 4 nectar-producing visits per biological day; depleted flowers remain visitable and pollinatable.
+  - Cross-pollination uses continuous 6-category genetic compatibility (`0.2–0.8`), spawning non-overlapping flower offspring near the receiving parent within the `100 × 100` field and outside hive footprints.
+  - Bees carry nectar back to their assigned hive upon reaching 5+ carried nectar and receive one 50% reproduction attempt per 5 deposited nectar, subject to per-hive limits of 50 living bees and 20 daily births.
+- **Flight Speed Scaling**
+  - World flight speed uses a configurable `flightSpeedMultiplier` (default `3.0×`), yielding `0.9`, `2.5`, and `4.5` world units/s for speed genes `1`, `5`, and `10` (`108–540` world units per 120-second day) without changing genetic budgets or handling duration.
+- **Day/Night Cycle & Nocturnal Behaviour**
+  - Each 120-second sunrise-to-sunrise lighting cycle progresses through Dawn (`0–10s`), Daylight (`10–80s`), Sunset (`80–90s`), and Night (`90–120s`).
+  - The biological accounting day boundary occurs at **midnight (`105s`)**, evaluating bee daily survival (`≥ 3` nectar collected, with partial-day exemption for newborns), capturing daily statistics, resetting daily counters and pollen memory, and replenishing flower nectar availability.
+  - **Predictive Hive Return:** Bees that have already met their daily survival quota depart early enough before darkness (`90s`) to reach their hive where physically possible.
+  - **Nighttime Rules & Resting:** Below-quota bees may continue foraging for nectar before midnight and return immediately once they reach their quota. Flower pollination is prohibited throughout darkness (`90–120s`), and no foraging is permitted after midnight (`105–120s`). Bees returning for the night deposit all carried nectar and rest inside their hive until sunrise wakes the colony.
 
-## Core V1 Simulation Mechanics
+## Current V1 Capabilities
 
-- **Genetic Resource Budgets & Trade-Offs**
-  - **Flowers (20 physical points + 1.0 reproductive budget):** `petalSize + corollaDepth + corollaWidth + 2 × nectarProduction = 20`, plus `pollenProduction + reproductiveInvestment = 1.0` (`pollenProduction` derived as `1 - reproductiveInvestment`) and independent RGB colour genes (`0–255`).
-  - **Bees (20 physical points):** `proboscisLength + bodyWidth + flightSpeed + detectionRadius = 20`, plus preferred RGB colour (`0–255`) and `colorSelectivity` (`0–1`).
-  - Offspring inherit crossed/mutated genomes that strictly preserve weighted resource budgets and trait bounds.
-- **Foraging, Pollination & Reproduction**
-  - Bees execute a deterministic finite-state machine, detecting nearby flowers within their genetically scaled detection radius and selecting targets probabilistically based on weighted colour similarity (`0.6`) and petal size (`0.4`).
-  - Nectar extraction (`min(1, proboscisLength / corollaDepth) × (1 - |bodyWidth - corollaWidth| / 9)`) and pollen pickup (`pollenProduction × widthCompatibility`) resolve independently once per completed visit.
-  - Cross-pollination uses continuous 6-category genetic compatibility (`0.2–0.8`), spawning non-overlapping flower offspring near the receiving parent within field and hive boundaries.
-  - Worker bees return to their assigned hive upon carrying 5+ nectar, deposit nectar for individual reproduction attempts (5 nectar per attempt, 50% success), and respect per-hive living (`50`) and daily birth (`20`) caps.
-- **V1 Flight Speed Scaling**
-  - Includes a configurable `flightSpeedMultiplier` (default `3.0×`), yielding world flight speeds of `0.9`, `2.5`, and `4.5` units/s across flight speed genes `1`, `5`, and `10` (108–540 world units per 120-second day) without altering genetic budgets or handling durations.
-- **V1 Day/Night Cycle & Nocturnal Behaviour**
-  - A 120-second sunrise-to-sunrise lighting cycle transitions smoothly through Dawn (`0–10s`), Daylight (`10–80s`), Sunset (`80–90s`), and Night (`90–120s`), with the biological accounting day boundary at **midnight (`105s`)**.
-  - **Predictive Hive Return:** Bees that have met their daily survival quota (`3` nectar) depart early enough before darkness (`90s`) to return to their hive where physically possible.
-  - **Nighttime Rules:** Below-quota bees may continue foraging for nectar before midnight and return immediately once they reach their quota. Flower pollination is prohibited throughout darkness (`90–120s`), and no foraging is permitted after midnight (`105–120s`).
-  - **Resting & Sunrise:** Returning bees deposit all carried nectar and rest inside their hive (hidden from the 3D field while remaining inspectable via their hive) until sunrise wakes the colony.
-- **Deterministic Fixed-Timestep Execution**
-  - All biological processes use a fixed simulation timestep (`0.05s`) and seeded pseudorandom number generation (`1×` to `100×` playback speeds never alter biological outcomes for the same seed).
+- **3D Scene & Navigation:** Procedural green terrain, clock-driven dawn/daylight/sunset/night lighting, pooled procedural flower (RGB-coloured, scaled to `0.4 × petalSize`), bee, and hive models, resting bees hidden inside hives until sunrise, and orbit/pan/zoom camera controls (usable while paused).
+- **Deterministic Playback Controls:** Play/Pause, fixed-timestep (`0.05s`) speed multipliers (`1×`, `2×`, `5×`, `10×`, `25×`, `50×`, `100×`), reproducible seeded restarts (same seed or new random seed), live population counters, and a dual clock displaying lighting `Day`, biological `Bio Day`, time of day, and lighting phase.
+- **Entity Inspection:** Clickable 3D selection for Flowers, Bees, and Hives displaying all stored and derived genetic traits, physical budgets, colour swatches, runtime nectar and behavioural states (including inside-hive resting status), and clickable hive member lists retaining access to resting bees.
+- **Evolutionary Statistics:** Historical charts over simulated days for total and per-hive populations, flower and bee trait means and standard deviations (with per-hive filtering), multi-modal RGB colour distributions for flowers, all bees, and individual hives, and daily ecological event counters.
+- **Headless Verification:** Pure-TypeScript simulation engine independent of rendering and UI, verified by automated unit, integration, continuous invariant, multi-seed 100-day, and flight-speed balancing test suites.
 
-## Interactive Controls, Inspection & Statistics
-
-- **Simulation Controls:** Play/Pause toggle, speed multipliers (`1×`, `2×`, `5×`, `10×`, `25×`, `50×`, `100×`), seed input with **Restart (Same Seed)** and **Restart (New Seed)**, live living flower/bee counters, and a dual clock showing both lighting cycle `Day` and midnight-to-midnight `Bio Day` with lighting phase badges.
-- **3D Navigation & Entity Inspection:** Orbit, pan, and zoom freely (including while paused). Click any flower, bee, or hive to inspect all stored and derived genetic traits, physical budgets, colour swatches, behavioural state, targets, and clickable hive member lists (including bees currently resting inside their hive at night).
-- **Evolutionary Statistics:** Historical Recharts visualizations over simulated days for total and per-hive populations, flower and bee trait means and standard deviations (with per-hive filtering), multi-modal RGB colour distribution bars and cluster breakdowns, and daily ecological event counters (births, deaths, starvation, nectar extractions, pollinations, and blocked reproductions).
-
-## Getting Started
-
-### Prerequisites
-
-- Node.js 22+ and npm
-
-### Installation & Local Development
-
-```bash
-npm install
-npm run dev
-```
-
-Open the local URL printed by Vite in your browser.
-
-### Available Scripts
-
-| Command | Description |
-|---|---|
-| `npm run dev` | Start the Vite development server |
-| `npm run typecheck` | Run strict TypeScript type checking (`tsc --noEmit`) |
-| `npm test` | Run the automated unit, integration, and acceptance test suite |
-| `RUN_EXTENDED_ACCEPTANCE=1 npx vitest run tests/acceptance/longDuration.test.ts` | Run the extended 5-seed × 100-day headless simulation acceptance suite |
-| `npm run build` | Typecheck and build the production bundle into `dist/` |
-| `npm run preview` | Preview the production build locally |
-
-## Architecture Overview
-
-Floral Coevolution V1 follows a strict three-layer client-side architecture:
-
-1. **Simulation Engine (`src/simulation/`, `src/shared/`):** Pure TypeScript modules owning authoritative world state, fixed-timestep execution, genetics, foraging/nocturnal behaviour, ecology, spatial indexing, and framework-independent analytics—completely decoupled from React, Three.js, Recharts, and browser DOM APIs for headless testing and reproducibility.
-2. **3D Rendering Layer (`src/rendering/`):** Procedural Three.js terrain, dynamic day/night lighting derived from the simulation clock, pooled procedural flower/bee/hive meshes, orbit camera controls, and raycast entity picking.
-3. **User Interface & App Coordination (`src/ui/`, `src/app/`, `src/App.tsx`):** Single-instance `SimulationController` driving the fixed-timestep loop and throttled React UI updates for controls, entity inspection, and Recharts statistical views.
-
----
-
-*This repository represents **Version 1 (V1)** — a self-contained, client-side evolutionary simulation MVP.*
+See [CHANGELOG.md](CHANGELOG.md) for the complete Version 1.0.0 release summary.
