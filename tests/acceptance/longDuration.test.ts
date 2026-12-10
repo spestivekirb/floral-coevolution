@@ -56,7 +56,7 @@ function runHeadlessExperiment(
   invariantCheckDaysInterval = 1,
 ): ExperimentSummary {
   const engine = createRealEngine({ seed });
-  const monitor = new ContinuousInvariantMonitor();
+  const monitor = new ContinuousInvariantMonitor({ enforceNocturnalRules: true });
 
   const initViolations = monitor.check(
     engine.getSnapshot(),
@@ -69,7 +69,28 @@ function runHeadlessExperiment(
 
   const startMs = performance.now();
   for (let day = 1; day <= days; day += 1) {
-    engine.stepMany(STEPS_PER_DAY);
+    // Step to darkness (1800), midnight (2100), and sunrise (2400) so nocturnal invariants
+    // (0 dark pollinations, 0 post-midnight foraging, resting at hive, sunrise wake) are checked every cycle!
+    engine.stepMany(1800);
+    const darkStartSnap = engine.getSnapshot();
+    const darkStartPollinations = darkStartSnap.dailyEvents.successfulPollinations;
+
+    engine.stepMany(299); // stepOfDay 2099 (last pre-midnight dark step)
+    const preMidnightSnap = engine.getSnapshot();
+    expect(preMidnightSnap.dailyEvents.successfulPollinations).toBe(darkStartPollinations);
+
+    engine.step(); // stepOfDay 2100 (exact midnight biological boundary)
+    const midnightSnap = engine.getSnapshot();
+    if (day % invariantCheckDaysInterval === 0 || day === days) {
+      const midnightViolations = monitor.check(midnightSnap, engine.getStatisticsHistory());
+      expect(midnightViolations, formatViolations(midnightViolations)).toEqual([]);
+    }
+
+    engine.stepMany(299); // stepOfDay 2399 (last post-midnight dark step)
+    const preSunriseSnap = engine.getSnapshot();
+    expect(preSunriseSnap.dailyEvents.successfulPollinations).toBe(0);
+
+    engine.step(); // stepOfDay 0 (exact sunrise)
     const snap = engine.getSnapshot();
     if (snap.flowers.size > peakFlowers) peakFlowers = snap.flowers.size;
     if (snap.bees.size > peakBees) peakBees = snap.bees.size;

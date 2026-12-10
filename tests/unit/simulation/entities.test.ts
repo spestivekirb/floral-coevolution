@@ -131,6 +131,18 @@ describe('entity ID generation and factories', () => {
       birthTime: 45,
     });
     expect(newbornBee.exemptFromDailySurvival).toBe(true);
+    expect(newbornBee.state).toBe('searching');
+
+    const nocturnalNewborn = createBee({
+      id: 'bee-5',
+      hiveId: 'hive-1',
+      genome: founderGenome,
+      position: hive.position,
+      birthTime: 95,
+      state: 'resting_in_hive',
+    });
+    expect(nocturnalNewborn.exemptFromDailySurvival).toBe(true);
+    expect(nocturnalNewborn.state).toBe('resting_in_hive');
   });
 
   it('creates zero-initialized daily event counters', () => {

@@ -25,7 +25,9 @@ const BEHAVIOR_LABELS: Record<BeeBehaviorState, string> = {
   travelling_to_flower: 'Travelling to flower',
   handling_flower: 'Handling flower',
   returning_to_hive: 'Returning to hive',
+  returning_to_hive_for_night: 'Returning to hive (night)',
   depositing: 'Depositing nectar',
+  resting_in_hive: 'Resting in hive',
 };
 
 function formatRgb(color: RgbColor): string {
@@ -167,7 +169,12 @@ function BeeDetails({
       );
     }
 
-    if (bee.state === 'returning_to_hive' || bee.state === 'depositing') {
+    if (
+      bee.state === 'returning_to_hive' ||
+      bee.state === 'returning_to_hive_for_night' ||
+      bee.state === 'depositing' ||
+      bee.state === 'resting_in_hive'
+    ) {
       return (
         <button
           type="button"
@@ -193,6 +200,19 @@ function BeeDetails({
   return (
     <div className="fc-inspector-body">
       <div className="fc-inspector-subtitle">Bee</div>
+      {bee.state === 'resting_in_hive' && (
+        <div className="fc-resting-notice" role="status">
+          Alive and resting inside{' '}
+          <button
+            type="button"
+            className="fc-link-btn fc-mono"
+            onClick={() => onSelectEntity({ kind: 'hive', id: bee.hiveId })}
+          >
+            {bee.hiveId}
+          </button>{' '}
+          until sunrise (hidden from 3D field while inside hive).
+        </div>
+      )}
       <dl className="fc-kv-list">
         <div className="fc-kv-row">
           <dt>ID</dt>
@@ -295,6 +315,9 @@ function HiveDetails({
   }
 
   const traitStats = computeBeeTraitStatistics(members);
+  const restingCount = members.filter(
+    (bee) => bee.state === 'resting_in_hive',
+  ).length;
   const { maxBeesPerHive, maxDailyBirthsPerHive } = snapshot.config.population;
 
   return (
@@ -383,7 +406,10 @@ function HiveDetails({
       </div>
 
       <div className="fc-inspector-section">
-        <h4>Living Member Bees ({members.length})</h4>
+        <h4>
+          Living Member Bees ({members.length}
+          {restingCount > 0 ? ` · ${restingCount} resting` : ''})
+        </h4>
         {members.length === 0 ? (
           <p className="fc-empty-notice">No living members.</p>
         ) : (

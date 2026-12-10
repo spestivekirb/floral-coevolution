@@ -10,6 +10,14 @@ export {
 } from './foraging.ts';
 
 export {
+  canCompleteCurrentHandlingBeforeDarkness,
+  canCompleteVisitBeforeDarkness,
+  estimateReturnTime,
+  hasMetDailySurvivalQuota,
+  shouldBeginPredictiveNightReturn,
+} from './nocturnal.ts';
+
+export {
   updateAllBeesBehaviorAndMovement,
   updateBeeBehaviorAndMovement,
   type SingleBeeStepOutcome,

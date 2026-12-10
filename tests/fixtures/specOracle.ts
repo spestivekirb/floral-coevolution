@@ -21,6 +21,9 @@ export const SPEC = Object.freeze({
   dawnEnd: 10,
   daylightEnd: 80,
   sunsetEnd: 90,
+  darknessStartTime: 90, // V1 §4
+  midnightTime: 105, // V1 §4 (90 + 30/2)
+  midnightStepOfDay: 2100, // V1 §4 (105 / 0.05)
   handlingDuration: 1,
   referenceFlowerWidth: 2,
   maxSeedDispersalRadius: 5,
@@ -50,8 +53,9 @@ export const SPEC = Object.freeze({
   maxCompatibility: 0.8,
   colourWeight: 0.6,
   petalWeight: 0.4,
-  minFlightSpeed: 0.3,
-  maxFlightSpeed: 1.5,
+  flightSpeedMultiplier: 3.0, // V1 §3 (supersedes 1.0x MVP default)
+  minFlightSpeed: 0.9, // (20 + 16*1) * 3.0 / 120
+  maxFlightSpeed: 4.5, // (20 + 16*10) * 3.0 / 120
   minDetectionRadius: 5,
   maxDetectionRadius: 30,
   mutationNone: 0.2,
@@ -213,14 +217,41 @@ export function oracleSelectionProbabilities(scores: readonly number[]): number[
   return scores.map((s) => s / total);
 }
 
-/** DESIGN.md §6.2 — daily uninterrupted travel distance. */
-export function oracleDailyTravelDistance(flightSpeedGene: number): number {
-  return 20 + 16 * flightSpeedGene;
+/** DESIGN.md §6.2 + V1 §3 — daily uninterrupted travel distance with multiplier. */
+export function oracleDailyTravelDistance(
+  flightSpeedGene: number,
+  multiplier: number = SPEC.flightSpeedMultiplier,
+): number {
+  return (20 + 16 * flightSpeedGene) * multiplier;
 }
 
-/** DESIGN.md §6.2 — world flight speed (units per simulated second). */
-export function oracleWorldFlightSpeed(flightSpeedGene: number, dayDuration = SPEC.dayDuration): number {
-  return oracleDailyTravelDistance(flightSpeedGene) / dayDuration;
+/** DESIGN.md §6.2 + V1 §3 — world flight speed (units per simulated second). */
+export function oracleWorldFlightSpeed(
+  flightSpeedGene: number,
+  dayDuration: number = SPEC.dayDuration,
+  multiplier: number = SPEC.flightSpeedMultiplier,
+): number {
+  return oracleDailyTravelDistance(flightSpeedGene, multiplier) / dayDuration;
+}
+
+/** V1 §5 — estimated direct return travel time to hive (simulated seconds). */
+export function oracleEstimatedReturnTime(
+  distance: number,
+  flightSpeedGene: number,
+  dayDuration: number = SPEC.dayDuration,
+  multiplier: number = SPEC.flightSpeedMultiplier,
+): number {
+  return distance / oracleWorldFlightSpeed(flightSpeedGene, dayDuration, multiplier);
+}
+
+/** V1 §4 — remaining simulated seconds until darkness begins (0 during darkness). */
+export function oracleTimeUntilDarkness(
+  timeOfDay: number,
+  darknessStartTime: number = SPEC.darknessStartTime,
+  dayDuration: number = SPEC.dayDuration,
+): number {
+  const t = ((timeOfDay % dayDuration) + dayDuration) % dayDuration;
+  return Math.max(0, darknessStartTime - t);
 }
 
 /** DESIGN.md §6.2 — world detection radius. */
@@ -354,23 +385,23 @@ export const COLOUR_SIMILARITY_TABLE: readonly { a: Rgb; b: Rgb; expected: numbe
   { a: { r: 255, g: 0, b: 0 }, b: { r: 0, g: 255, b: 0 }, expected: 0.18350341907227385 },
 ];
 
-/** DESIGN.md §6.2 flight speed table (gene → units/s, distance/day, reference widths/day). */
+/** V1 §3 revised flight speed table at default 3.0× multiplier (gene → units/s, distance/day, reference widths/day). */
 export const FLIGHT_SPEED_TABLE: readonly {
   gene: number;
   unitsPerSecond: number;
   distancePerDay: number;
   referenceWidthsPerDay: number;
 }[] = [
-  { gene: 1, unitsPerSecond: 36 / 120, distancePerDay: 36, referenceWidthsPerDay: 18 },
-  { gene: 2, unitsPerSecond: 52 / 120, distancePerDay: 52, referenceWidthsPerDay: 26 },
-  { gene: 3, unitsPerSecond: 68 / 120, distancePerDay: 68, referenceWidthsPerDay: 34 },
-  { gene: 4, unitsPerSecond: 84 / 120, distancePerDay: 84, referenceWidthsPerDay: 42 },
-  { gene: 5, unitsPerSecond: 100 / 120, distancePerDay: 100, referenceWidthsPerDay: 50 },
-  { gene: 6, unitsPerSecond: 116 / 120, distancePerDay: 116, referenceWidthsPerDay: 58 },
-  { gene: 7, unitsPerSecond: 132 / 120, distancePerDay: 132, referenceWidthsPerDay: 66 },
-  { gene: 8, unitsPerSecond: 148 / 120, distancePerDay: 148, referenceWidthsPerDay: 74 },
-  { gene: 9, unitsPerSecond: 164 / 120, distancePerDay: 164, referenceWidthsPerDay: 82 },
-  { gene: 10, unitsPerSecond: 180 / 120, distancePerDay: 180, referenceWidthsPerDay: 90 },
+  { gene: 1, unitsPerSecond: 108 / 120, distancePerDay: 108, referenceWidthsPerDay: 54 },
+  { gene: 2, unitsPerSecond: 156 / 120, distancePerDay: 156, referenceWidthsPerDay: 78 },
+  { gene: 3, unitsPerSecond: 204 / 120, distancePerDay: 204, referenceWidthsPerDay: 102 },
+  { gene: 4, unitsPerSecond: 252 / 120, distancePerDay: 252, referenceWidthsPerDay: 126 },
+  { gene: 5, unitsPerSecond: 300 / 120, distancePerDay: 300, referenceWidthsPerDay: 150 },
+  { gene: 6, unitsPerSecond: 348 / 120, distancePerDay: 348, referenceWidthsPerDay: 174 },
+  { gene: 7, unitsPerSecond: 396 / 120, distancePerDay: 396, referenceWidthsPerDay: 198 },
+  { gene: 8, unitsPerSecond: 444 / 120, distancePerDay: 444, referenceWidthsPerDay: 222 },
+  { gene: 9, unitsPerSecond: 492 / 120, distancePerDay: 492, referenceWidthsPerDay: 246 },
+  { gene: 10, unitsPerSecond: 540 / 120, distancePerDay: 540, referenceWidthsPerDay: 270 },
 ];
 
 /** DESIGN.md §6.2 detection radius: 5 + 25(g-1)/9 for every gene value. */

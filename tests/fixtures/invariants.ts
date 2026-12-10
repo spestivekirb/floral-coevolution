@@ -336,10 +336,21 @@ export function checkStatisticsSnapshotInvariants(
   return violations;
 }
 
+export interface InvariantCheckOptions {
+  /**
+   * When true, enforces V1 nocturnal rules (zero foraging post-midnight,
+   * zero resting bees during daylight, zero pollinations during darkness).
+   */
+  readonly enforceNocturnalRules?: boolean;
+}
+
 /**
  * Stateless single-snapshot check of all point-in-time invariants in TEST_PLAN.md §12.
  */
-export function checkSnapshotInvariants(snapshot: SimulationSnapshot): InvariantViolation[] {
+export function checkSnapshotInvariants(
+  snapshot: SimulationSnapshot,
+  options: InvariantCheckOptions = {},
+): InvariantViolation[] {
   const violations: InvariantViolation[] = [];
   const { seed, clock, config } = snapshot;
   const step = clock.stepCount;
@@ -670,6 +681,52 @@ export function checkSnapshotInvariants(snapshot: SimulationSnapshot): Invariant
         });
       }
     }
+
+    // V1 resting bee must be stationed at its assigned hive position.
+    if (bee.state === 'resting_in_hive') {
+      const hive = snapshot.hives.get(bee.hiveId);
+      if (hive !== undefined) {
+        const distFromHive = Math.hypot(
+          bee.position.x - hive.position.x,
+          bee.position.z - hive.position.z,
+        );
+        if (distFromHive > 1e-4) {
+          violations.push({
+            seed,
+            step,
+            invariant: 'resting-bee-at-hive',
+            entityIds: [bee.id, bee.hiveId],
+            message: `Resting bee ${bee.id} is ${distFromHive.toFixed(4)} units away from hive ${bee.hiveId}`,
+          });
+        }
+      }
+    }
+
+    if (options.enforceNocturnalRules) {
+      if (
+        clock.isPostMidnightNight &&
+        (bee.state === 'searching' ||
+          bee.state === 'travelling_to_flower' ||
+          bee.state === 'handling_flower')
+      ) {
+        violations.push({
+          seed,
+          step,
+          invariant: 'no-post-midnight-foraging',
+          entityIds: [bee.id],
+          message: `Bee ${bee.id} is in foraging state "${bee.state}" during post-midnight darkness`,
+        });
+      }
+      if (clock.stepOfDay === 0 && !clock.isDark && bee.state === 'resting_in_hive') {
+        violations.push({
+          seed,
+          step,
+          invariant: 'no-missed-sunrise-wake',
+          entityIds: [bee.id],
+          message: `Bee ${bee.id} remained in resting_in_hive at sunrise (stepOfDay=0)`,
+        });
+      }
+    }
   }
 
   // 5. Hive living population limits.
@@ -708,15 +765,24 @@ export function checkSnapshotInvariants(snapshot: SimulationSnapshot): Invariant
  * - Previously recorded StatisticsSnapshots are never mutated by later steps.
  */
 export class ContinuousInvariantMonitor {
+  private readonly options: InvariantCheckOptions;
   private lastStepCount: number | null = null;
   private lastElapsedTime: number | null = null;
+  private lastBiologicalDay: number | null = null;
+  private lastPollinationsCount: number | null = null;
   private readonly livingIds = new Set<EntityId>();
   private readonly deadIds = new Set<EntityId>();
   private readonly frozenHistoryCopies: StatisticsSnapshot[] = [];
 
+  constructor(options: InvariantCheckOptions = {}) {
+    this.options = options;
+  }
+
   reset(): void {
     this.lastStepCount = null;
     this.lastElapsedTime = null;
+    this.lastBiologicalDay = null;
+    this.lastPollinationsCount = null;
     this.livingIds.clear();
     this.deadIds.clear();
     this.frozenHistoryCopies.length = 0;
@@ -726,7 +792,7 @@ export class ContinuousInvariantMonitor {
     snapshot: SimulationSnapshot,
     statisticsHistory?: readonly StatisticsSnapshot[],
   ): InvariantViolation[] {
-    const violations = checkSnapshotInvariants(snapshot);
+    const violations = checkSnapshotInvariants(snapshot, this.options);
     const { seed, clock } = snapshot;
     const step = clock.stepCount;
 
@@ -752,8 +818,40 @@ export class ContinuousInvariantMonitor {
         message: `elapsedTime moved backwards from ${this.lastElapsedTime} to ${clock.elapsedTime}`,
       });
     }
+    if (
+      this.lastBiologicalDay !== null &&
+      clock.biologicalDay < this.lastBiologicalDay
+    ) {
+      violations.push({
+        seed,
+        step,
+        invariant: 'monotonic-biological-day',
+        entityIds: [],
+        message: `biologicalDay moved backwards from ${this.lastBiologicalDay} to ${clock.biologicalDay}`,
+      });
+    }
+    if (this.options.enforceNocturnalRules) {
+      if (
+        clock.isDark &&
+        this.lastStepCount !== null &&
+        step === this.lastStepCount + 1 &&
+        clock.biologicalDay === this.lastBiologicalDay &&
+        this.lastPollinationsCount !== null &&
+        snapshot.dailyEvents.successfulPollinations > this.lastPollinationsCount
+      ) {
+        violations.push({
+          seed,
+          step,
+          invariant: 'no-darkness-pollination',
+          entityIds: [],
+          message: `successfulPollinations increased from ${this.lastPollinationsCount} to ${snapshot.dailyEvents.successfulPollinations} during darkness`,
+        });
+      }
+      this.lastPollinationsCount = snapshot.dailyEvents.successfulPollinations;
+    }
     this.lastStepCount = step;
     this.lastElapsedTime = clock.elapsedTime;
+    this.lastBiologicalDay = clock.biologicalDay;
 
     // Dead organism non-reappearance and ID non-reuse check.
     const currentIds = new Set<EntityId>([

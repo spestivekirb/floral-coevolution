@@ -72,6 +72,7 @@ describe('DEFAULT_SIMULATION_CONFIG', () => {
 
     expect(behavior.colorAttractionWeight).toBe(0.6);
     expect(behavior.petalSizeAttractionWeight).toBe(0.4);
+    expect(behavior.flightSpeedMultiplier).toBe(3.0);
     expect(behavior.minWorldDetectionRadius).toBe(5);
     expect(behavior.maxWorldDetectionRadius).toBe(30);
   });
@@ -103,10 +104,47 @@ describe('deriveSimulationConfig', () => {
     expect(derived.maxDailyBeeBirths).toBe(60);
     expect(derived.referenceFlowerWidth).toBe(2);
     expect(derived.stepsPerDay).toBe(2400);
+    expect(derived.darknessStartTime).toBe(90);
+    expect(derived.midnightTime).toBe(105);
+    expect(derived.midnightStepOfDay).toBe(2100);
     expect(derived.flowerLifespanSeconds).toBe(360);
     expect(derived.beeMaxLifespanSeconds).toBe(600);
-    expect(derived.minWorldFlightSpeed).toBeCloseTo(0.3, 10);
-    expect(derived.maxWorldFlightSpeed).toBeCloseTo(1.5, 10);
+    expect(derived.minWorldFlightSpeed).toBeCloseTo(0.9, 10);
+    expect(derived.maxWorldFlightSpeed).toBeCloseTo(4.5, 10);
+  });
+
+  it('scales derived flight speeds with custom flightSpeedMultiplier and dayDuration', () => {
+    const unitSpeed = createSimulationConfig({
+      behavior: { flightSpeedMultiplier: 1.0 },
+    });
+    expect(deriveSimulationConfig(unitSpeed).minWorldFlightSpeed).toBeCloseTo(
+      0.3,
+      10,
+    );
+    expect(deriveSimulationConfig(unitSpeed).maxWorldFlightSpeed).toBeCloseTo(
+      1.5,
+      10,
+    );
+
+    const fastShortDay = createSimulationConfig({
+      behavior: { flightSpeedMultiplier: 2.0 },
+      time: {
+        dayDuration: 60,
+        dawnDuration: 5,
+        daylightDuration: 35,
+        sunsetDuration: 5,
+        nightDuration: 15,
+      },
+    });
+    // (20 + 16*1) * 2 / 60 = 1.2; (20 + 16*10) * 2 / 60 = 6.0
+    expect(deriveSimulationConfig(fastShortDay).minWorldFlightSpeed).toBeCloseTo(
+      1.2,
+      10,
+    );
+    expect(deriveSimulationConfig(fastShortDay).maxWorldFlightSpeed).toBeCloseTo(
+      6.0,
+      10,
+    );
   });
 
   it('recomputes derived values when underlying parameters change', () => {
@@ -129,8 +167,26 @@ describe('deriveSimulationConfig', () => {
     expect(derived.initialBeePopulation).toBe(40);
     expect(derived.maxTotalBees).toBe(160);
     expect(derived.stepsPerDay).toBe(1200);
+    expect(derived.darknessStartTime).toBe(45);
+    expect(derived.midnightTime).toBe(52.5);
+    expect(derived.midnightStepOfDay).toBe(1050);
     expect(derived.flowerLifespanSeconds).toBe(180);
     expect(derived.beeMaxLifespanSeconds).toBe(300);
+
+    // Zero-night configuration wraps midnightStepOfDay to 0
+    const noNight = createSimulationConfig({
+      time: {
+        dayDuration: 120,
+        dawnDuration: 10,
+        daylightDuration: 100,
+        sunsetDuration: 10,
+        nightDuration: 0,
+      },
+    });
+    const derivedNoNight = deriveSimulationConfig(noNight);
+    expect(derivedNoNight.darknessStartTime).toBe(120);
+    expect(derivedNoNight.midnightTime).toBe(120);
+    expect(derivedNoNight.midnightStepOfDay).toBe(0);
   });
 });
 
@@ -191,6 +247,23 @@ describe('createSimulationConfig and validateSimulationConfig', () => {
         behavior: { colorAttractionWeight: 0.7, petalSizeAttractionWeight: 0.5 },
       }),
     ).toThrow(/sum to 1/);
+  });
+
+  it('rejects non-positive or non-finite flightSpeedMultiplier values', () => {
+    expect(() =>
+      createSimulationConfig({ behavior: { flightSpeedMultiplier: 0 } }),
+    ).toThrow(/flightSpeedMultiplier/);
+    expect(() =>
+      createSimulationConfig({ behavior: { flightSpeedMultiplier: -2 } }),
+    ).toThrow(/flightSpeedMultiplier/);
+    expect(() =>
+      createSimulationConfig({ behavior: { flightSpeedMultiplier: Number.NaN } }),
+    ).toThrow(/flightSpeedMultiplier/);
+    expect(() =>
+      createSimulationConfig({
+        behavior: { flightSpeedMultiplier: Number.POSITIVE_INFINITY },
+      }),
+    ).toThrow(/flightSpeedMultiplier/);
   });
 
   it('rejects incompatible fixedTimestep durations that do not divide dayDuration evenly', () => {

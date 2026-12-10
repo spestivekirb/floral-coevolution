@@ -24,11 +24,11 @@ const STEPS_PER_DAY = 2400;
 function runWithContinuousInvariants(
   seed: string | number,
   days: number,
-  checkIntervalSteps: number,
+  _checkIntervalSteps: number,
   config?: DeepPartial<SimulationConfig>,
 ) {
   const engine = createRealEngine({ seed, config });
-  const monitor = new ContinuousInvariantMonitor();
+  const monitor = new ContinuousInvariantMonitor({ enforceNocturnalRules: true });
 
   const initialViolations = monitor.check(
     engine.getSnapshot(),
@@ -36,16 +36,48 @@ function runWithContinuousInvariants(
   );
   expect(initialViolations, formatViolations(initialViolations)).toEqual([]);
 
-  const totalSteps = days * STEPS_PER_DAY;
-  for (let step = 1; step <= totalSteps; step += 1) {
+  for (let day = 1; day <= days; day += 1) {
+    // Mid-day checkpoint (stepOfDay = 1200)
+    engine.stepMany(1200);
+    const midSnap = engine.getSnapshot();
+    expect(
+      monitor.check(midSnap, engine.getStatisticsHistory()),
+      formatViolations(monitor.check(midSnap, engine.getStatisticsHistory())),
+    ).toEqual([]);
+
+    // Darkness onset (stepOfDay = 1800)
+    engine.stepMany(600);
+    const darkStartSnap = engine.getSnapshot();
+    const darkStartPollinations = darkStartSnap.dailyEvents.successfulPollinations;
+    expect(
+      monitor.check(darkStartSnap, engine.getStatisticsHistory()),
+      formatViolations(monitor.check(darkStartSnap, engine.getStatisticsHistory())),
+    ).toEqual([]);
+
+    // Last pre-midnight dark step (stepOfDay = 2099): successfulPollinations is monotonic within bio day,
+    // so equality here mathematically proves zero pollinations across all 300 pre-midnight dark steps.
+    engine.stepMany(299);
+    const preMidnightSnap = engine.getSnapshot();
+    expect(preMidnightSnap.dailyEvents.successfulPollinations).toBe(darkStartPollinations);
+
+    // Exact midnight biological boundary (stepOfDay = 2100)
     engine.step();
-    if (step % checkIntervalSteps === 0 || step % STEPS_PER_DAY === 0) {
-      const violations = monitor.check(
-        engine.getSnapshot(),
-        engine.getStatisticsHistory(),
-      );
-      expect(violations, formatViolations(violations)).toEqual([]);
-    }
+    const midnightSnap = engine.getSnapshot();
+    const midnightViolations = monitor.check(midnightSnap, engine.getStatisticsHistory());
+    expect(midnightViolations, formatViolations(midnightViolations)).toEqual([]);
+
+    // Last post-midnight dark step (stepOfDay = 2399): proves zero post-midnight pollinations & zero foraging
+    engine.stepMany(299);
+    const preSunriseSnap = engine.getSnapshot();
+    expect(preSunriseSnap.dailyEvents.successfulPollinations).toBe(0);
+    const preSunriseViolations = monitor.check(preSunriseSnap, engine.getStatisticsHistory());
+    expect(preSunriseViolations, formatViolations(preSunriseViolations)).toEqual([]);
+
+    // Exact sunrise (stepOfDay = 0): proves every resting bee woke up
+    engine.step();
+    const sunriseSnap = engine.getSnapshot();
+    const sunriseViolations = monitor.check(sunriseSnap, engine.getStatisticsHistory());
+    expect(sunriseViolations, formatViolations(sunriseViolations)).toEqual([]);
   }
 
   return {

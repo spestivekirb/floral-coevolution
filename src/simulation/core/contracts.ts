@@ -127,7 +127,7 @@ export interface EcologyStepDelegate {
   processExpiredLifespans(ctx: SimulationStepContext): void;
 
   /**
-   * Stage 3: Evaluates daily survival, removes starving bees, invokes
+   * Stage 3 (Midnight): Evaluates daily survival, removes starving bees, invokes
    * `captureDailySnapshot()` before resetting daily counters, then performs
    * daily resets (nectar counters, pollen memory, flower availability, hive counters).
    */
@@ -135,6 +135,12 @@ export interface EcologyStepDelegate {
     ctx: SimulationStepContext,
     captureDailySnapshot: () => void,
   ): void;
+
+  /**
+   * Stage 3 (Sunrise): Wakes resting bees and resolves sunrise transitions at
+   * the start of a new lighting cycle without performing a biological day reset.
+   */
+  processSunrise(ctx: SimulationStepContext): void;
 
   /** Stages 4–6: Updates bee FSM, movement, flower visits, and hive deposits. */
   updateBeesAndInteractions(ctx: SimulationStepContext): void;

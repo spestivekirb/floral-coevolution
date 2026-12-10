@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SIMULATION_CONFIG } from '../../../src/shared/config.ts';
 import { computeSimulationClock } from '../../../src/shared/math.ts';
 import type {
+  BeeBehaviorState,
   EntityId,
   EntitySelection,
   ReadonlyBee,
@@ -13,12 +14,20 @@ import type {
 import {
   EntityPicker,
   findEntitySelectionFromObject,
+  getBeeYawFromHeading,
+  isObjectVisible,
   isPointerClick,
   pickEntityFromIntersections,
   SceneSynchronizer,
 } from '../../../src/rendering/index.ts';
 
-function createBee(id: string, x: number, z: number, heading = 0): ReadonlyBee {
+function createBee(
+  id: string,
+  x: number,
+  z: number,
+  heading = 0,
+  state: BeeBehaviorState = 'searching',
+): ReadonlyBee {
   return {
     id,
     hiveId: 'hive-1',
@@ -35,7 +44,7 @@ function createBee(id: string, x: number, z: number, heading = 0): ReadonlyBee {
     age: 0,
     position: { x, z },
     heading,
-    state: 'searching',
+    state,
     targetFlowerId: null,
     exploreTarget: null,
     handlingRemaining: 0,
@@ -380,5 +389,219 @@ describe('Entity Selection & Raycasting (REN-21 to REN-23)', () => {
     expect(listeners.get('pointerup')?.size ?? 0).toBe(0);
 
     syncer.dispose();
+  });
+});
+
+describe('Nocturnal & Resting Bees Presentation', () => {
+  it('hides resting_in_hive bees while retaining them in beeMeshes, keeps returning_to_hive_for_night visible, and restores visibility at sunrise', () => {
+    const syncer = new SceneSynchronizer(DEFAULT_SIMULATION_CONFIG);
+    const hive = createHive('hive-1', 50, 50);
+
+    // Sunset/nightfall: bee-1 is returning for night, bee-2 is already resting in hive
+    const duskSnap = createSnapshot({
+      stepCount: 1800, // 90s -> night
+      hives: [hive],
+      bees: [
+        createBee('bee-1', 42, 46, 0.4, 'returning_to_hive_for_night'),
+        createBee('bee-2', 50, 50, 0, 'resting_in_hive'),
+      ],
+    });
+    syncer.sync(duskSnap);
+
+    expect(syncer.getEntityCounts()).toEqual({ hives: 1, flowers: 0, bees: 2 });
+
+    const bee1Obj = syncer.getEntityObject({ kind: 'bee', id: 'bee-1' })!;
+    const bee2Obj = syncer.getEntityObject({ kind: 'bee', id: 'bee-2' })!;
+    expect(bee1Obj.visible).toBe(true);
+    expect(bee1Obj.position.x).toBe(42);
+    expect(bee1Obj.position.z).toBe(46);
+    expect(bee1Obj.rotation.y).toBeCloseTo(getBeeYawFromHeading(0.4), 6);
+    expect(bee2Obj.visible).toBe(false);
+
+    // bee-1 moves closer to hive while still returning for night
+    syncer.sync(
+      createSnapshot({
+        stepCount: 1840,
+        hives: [hive],
+        bees: [
+          createBee('bee-1', 48, 49, 0.75, 'returning_to_hive_for_night'),
+          createBee('bee-2', 50, 50, 0, 'resting_in_hive'),
+        ],
+      }),
+    );
+    expect(bee1Obj.visible).toBe(true);
+    expect(bee1Obj.position.x).toBe(48);
+    expect(bee1Obj.position.z).toBe(49);
+    expect(bee1Obj.rotation.y).toBeCloseTo(getBeeYawFromHeading(0.75), 6);
+
+    // bee-1 arrives at hive and enters resting_in_hive -> hidden, same mesh instance retained
+    syncer.sync(
+      createSnapshot({
+        stepCount: 1900,
+        hives: [hive],
+        bees: [
+          createBee('bee-1', 50, 50, 0.75, 'resting_in_hive'),
+          createBee('bee-2', 50, 50, 0, 'resting_in_hive'),
+        ],
+      }),
+    );
+    expect(syncer.getEntityCounts().bees).toBe(2);
+    expect(syncer.getEntityObject({ kind: 'bee', id: 'bee-1' })).toBe(bee1Obj);
+    expect(bee1Obj.visible).toBe(false);
+    expect(bee2Obj.visible).toBe(false);
+
+    // Sunrise: bees depart hive and transition to searching -> visibility restored without mesh churn
+    syncer.sync(
+      createSnapshot({
+        stepCount: 2400, // Day 2 dawn
+        hives: [hive],
+        bees: [
+          createBee('bee-1', 52, 51, 1.1, 'searching'),
+          createBee('bee-2', 49, 53, -0.5, 'searching'),
+        ],
+      }),
+    );
+    expect(syncer.getEntityObject({ kind: 'bee', id: 'bee-1' })).toBe(bee1Obj);
+    expect(syncer.getEntityObject({ kind: 'bee', id: 'bee-2' })).toBe(bee2Obj);
+    expect(bee1Obj.visible).toBe(true);
+    expect(bee2Obj.visible).toBe(true);
+    expect(bee1Obj.position.x).toBe(52);
+    expect(bee1Obj.position.z).toBe(51);
+
+    syncer.dispose();
+  });
+
+  it('hides selectionHighlight when selected bee enters resting_in_hive and restores it at sunrise', () => {
+    const syncer = new SceneSynchronizer(DEFAULT_SIMULATION_CONFIG);
+    const hive = createHive('hive-1', 50, 50);
+
+    syncer.sync(
+      createSnapshot({
+        stepCount: 1800,
+        hives: [hive],
+        bees: [createBee('bee-sel', 45, 45, 0, 'returning_to_hive_for_night')],
+      }),
+    );
+
+    syncer.setSelectedEntity({ kind: 'bee', id: 'bee-sel' });
+    expect(syncer.selectionHighlight.mesh.visible).toBe(true);
+    expect(syncer.selectionHighlight.mesh.position.x).toBe(45);
+
+    // Selected bee enters hive to rest -> highlight ring hides cleanly
+    syncer.sync(
+      createSnapshot({
+        stepCount: 1900,
+        hives: [hive],
+        bees: [createBee('bee-sel', 50, 50, 0, 'resting_in_hive')],
+      }),
+    );
+    expect(syncer.selectionHighlight.mesh.visible).toBe(false);
+
+    // Selected bee wakes at sunrise -> highlight ring reappears at new position
+    syncer.sync(
+      createSnapshot({
+        stepCount: 2400,
+        hives: [hive],
+        bees: [createBee('bee-sel', 54, 48, 0.2, 'searching')],
+      }),
+    );
+    expect(syncer.selectionHighlight.mesh.visible).toBe(true);
+    expect(syncer.selectionHighlight.mesh.position.x).toBe(54);
+    expect(syncer.selectionHighlight.mesh.position.z).toBe(48);
+
+    syncer.dispose();
+  });
+
+  it('skips invisible resting bees during raycasting and selects the overlapping hive instead', () => {
+    const syncer = new SceneSynchronizer(DEFAULT_SIMULATION_CONFIG);
+    const hive = createHive('hive-night', 50, 50);
+
+    // Place multiple resting bees directly at the hive's coordinates
+    syncer.sync(
+      createSnapshot({
+        stepCount: 2000,
+        hives: [hive],
+        bees: [
+          createBee('bee-rest-1', 50, 50, 0, 'resting_in_hive'),
+          createBee('bee-rest-2', 50, 50, 1.2, 'resting_in_hive'),
+        ],
+      }),
+    );
+
+    const restingBeeObj = syncer.getEntityObject({
+      kind: 'bee',
+      id: 'bee-rest-1',
+    })!;
+    expect(isObjectVisible(restingBeeObj)).toBe(false);
+    expect(isObjectVisible(restingBeeObj.children[0]!)).toBe(false);
+
+    const hiveObj = syncer.getEntityObject({ kind: 'hive', id: 'hive-night' })!;
+    expect(isObjectVisible(hiveObj)).toBe(true);
+    hiveObj.updateMatrixWorld(true);
+    restingBeeObj.updateMatrixWorld(true);
+
+    const hiveCenter = new THREE.Box3()
+      .setFromObject(hiveObj)
+      .getCenter(new THREE.Vector3());
+
+    // Raycast straight down through the resting bee position into the hive
+    const raycaster = new THREE.Raycaster(
+      new THREE.Vector3(hiveCenter.x, hiveCenter.y + 10, hiveCenter.z),
+      new THREE.Vector3(0, -1, 0),
+    );
+    const pickables = syncer.getPickableObjects() as THREE.Object3D[];
+    const intersections = raycaster.intersectObjects(pickables, true);
+
+    expect(intersections.length).toBeGreaterThan(0);
+    // Even if Three.js raycaster includes intersections with invisible bee children,
+    // pickEntityFromIntersections MUST skip them and select the visible hive!
+    expect(pickEntityFromIntersections(intersections)).toEqual({
+      kind: 'hive',
+      id: 'hive-night',
+    });
+
+    syncer.dispose();
+  });
+
+  it('remains resource-leak-free across repeated resting, waking, and reset cycles', () => {
+    const syncer = new SceneSynchronizer(DEFAULT_SIMULATION_CONFIG);
+    const baselineSharedGeos = syncer.getResourceStats().sharedGeometries;
+    const baselineSharedMats = syncer.getResourceStats().sharedMaterials;
+    const hive = createHive('hive-1', 50, 50);
+
+    for (let cycle = 0; cycle < 4; cycle += 1) {
+      // Daytime foraging
+      syncer.sync(
+        createSnapshot({
+          stepCount: cycle * 2400 + 600,
+          hives: [hive],
+          bees: [
+            createBee('bee-1', 40 + cycle, 40, 0, 'searching'),
+            createBee('bee-2', 60 - cycle, 60, 1, 'travelling_to_flower'),
+          ],
+        }),
+      );
+      // Nighttime resting
+      syncer.sync(
+        createSnapshot({
+          stepCount: cycle * 2400 + 2000,
+          hives: [hive],
+          bees: [
+            createBee('bee-1', 50, 50, 0, 'resting_in_hive'),
+            createBee('bee-2', 50, 50, 1, 'resting_in_hive'),
+          ],
+        }),
+      );
+      expect(syncer.getEntityCounts()).toEqual({ hives: 1, flowers: 0, bees: 2 });
+      expect(syncer.getResourceStats().sharedGeometries).toBe(baselineSharedGeos);
+      expect(syncer.getResourceStats().sharedMaterials).toBe(baselineSharedMats);
+    }
+
+    syncer.reset(createSnapshot({ stepCount: 0 }));
+    expect(syncer.getEntityCounts()).toEqual({ hives: 0, flowers: 0, bees: 0 });
+    expect(syncer.getResourceStats().activePetalMaterials).toBe(0);
+
+    syncer.dispose();
+    expect(syncer.getResourceStats().disposed).toBe(true);
   });
 });

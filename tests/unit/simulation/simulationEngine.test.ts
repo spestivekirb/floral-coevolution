@@ -216,21 +216,25 @@ describe('world initialization (SIM-01..SIM-12)', () => {
   });
 });
 
-describe('simulation clock, day phases, and reset (SIM-13..SIM-18, §7.3)', () => {
-  it('SIM-13..SIM-16: exact fixed timestep, 2,400-step day boundary, multi-day precision, once-per-day boundary hook', () => {
+describe('simulation clock, day phases, midnight/sunrise boundaries, and reset (SIM-13..SIM-18, §7.3)', () => {
+  it('SIM-13..SIM-16 (V1 midnight boundary): fires biological boundary at midnight (step 2100) and sunrise hook at dawn (step 2400) without drift', () => {
     const boundaryDays: number[] = [];
+    const sunriseSteps: number[] = [];
     const phasesSeenDuringUpdates = new Set<string>();
 
     const ecology: EcologyStepDelegate = {
       processExpiredLifespans() {},
       processDailyBoundary(ctx, captureDailySnapshot) {
-        boundaryDays.push(ctx.world.clock.day - 1);
+        boundaryDays.push(ctx.world.clock.biologicalDay - 1);
         captureDailySnapshot();
         for (const hive of ctx.world.hives.values()) {
           hive.dailyBirths = 0;
           hive.dailyDeaths = 0;
         }
         ctx.world.dailyEvents = createEmptyDailyEventCounters();
+      },
+      processSunrise(ctx) {
+        sunriseSteps.push(ctx.world.clock.stepCount);
       },
       updateBeesAndInteractions(ctx) {
         phasesSeenDuringUpdates.add(ctx.world.clock.phase);
@@ -253,33 +257,57 @@ describe('simulation clock, day phases, and reset (SIM-13..SIM-18, §7.3)', () =
     expect(afterOne.clock.stepOfDay).toBe(1);
     expect(afterOne.clock.elapsedTime).toBeCloseTo(0.05, 12);
     expect(afterOne.clock.day).toBe(1);
+    expect(afterOne.clock.biologicalDay).toBe(1);
     expect(afterOne.clock.phase).toBe('dawn');
+    expect(afterOne.clock.isDark).toBe(false);
+    expect(afterOne.clock.isPostMidnightNight).toBe(false);
     for (const flower of afterOne.flowers.values()) {
       expect(flower.age).toBeCloseTo(0.05, 12);
     }
     expect(boundaryDays).toEqual([]);
+    expect(sunriseSteps).toEqual([]);
 
-    // Step to just before day 1 ends (step 2399)
-    engine.stepMany(2398);
-    const beforeBoundary = engine.getSnapshot();
-    expect(beforeBoundary.clock.stepCount).toBe(2399);
-    expect(beforeBoundary.clock.day).toBe(1);
-    expect(beforeBoundary.clock.stepOfDay).toBe(2399);
-    expect(beforeBoundary.clock.phase).toBe('night');
+    // Step to immediately before first midnight (step 2099, t = 104.95s)
+    engine.stepMany(2098);
+    const beforeMidnight = engine.getSnapshot();
+    expect(beforeMidnight.clock.stepCount).toBe(2099);
+    expect(beforeMidnight.clock.day).toBe(1);
+    expect(beforeMidnight.clock.biologicalDay).toBe(1);
+    expect(beforeMidnight.clock.phase).toBe('night');
+    expect(beforeMidnight.clock.isDark).toBe(true);
+    expect(beforeMidnight.clock.isPostMidnightNight).toBe(false);
     expect(boundaryDays).toEqual([]);
+    expect(sunriseSteps).toEqual([]);
 
-    // SIM-14: Step 2400 crosses exactly into Day 2 and triggers daily boundary once
+    // Step 2100 (t = 105s, first midnight): triggers biological daily boundary once, biologicalDay -> 2
     engine.step();
+    const atMidnight1 = engine.getSnapshot();
+    expect(atMidnight1.clock.stepCount).toBe(2100);
+    expect(atMidnight1.clock.day).toBe(1);
+    expect(atMidnight1.clock.biologicalDay).toBe(2);
+    expect(atMidnight1.clock.stepOfDay).toBe(2100);
+    expect(atMidnight1.clock.timeOfDay).toBe(105);
+    expect(atMidnight1.clock.phase).toBe('night');
+    expect(atMidnight1.clock.isDark).toBe(true);
+    expect(atMidnight1.clock.isPostMidnightNight).toBe(true);
+    expect(boundaryDays).toEqual([1]);
+    expect(sunriseSteps).toEqual([]);
+
+    // SIM-14: Step 2400 (t = 120s, Day 2 sunrise): lighting day -> 2, triggers processSunrise WITHOUT biological reset
+    engine.stepMany(300);
     const atDay2 = engine.getSnapshot();
     expect(atDay2.clock.stepCount).toBe(2400);
     expect(atDay2.clock.day).toBe(2);
+    expect(atDay2.clock.biologicalDay).toBe(2);
     expect(atDay2.clock.stepOfDay).toBe(0);
     expect(atDay2.clock.timeOfDay).toBe(0);
     expect(atDay2.clock.elapsedTime).toBe(120);
     expect(atDay2.clock.phase).toBe('dawn');
+    expect(atDay2.clock.isDark).toBe(false);
+    expect(atDay2.clock.isPostMidnightNight).toBe(false);
     expect(boundaryDays).toEqual([1]);
+    expect(sunriseSteps).toEqual([2400]);
 
-    // Night did not disable biological updates (§7.3)
     expect(phasesSeenDuringUpdates).toEqual(
       new Set(['dawn', 'daylight', 'sunset', 'night']),
     );
@@ -289,15 +317,75 @@ describe('simulation clock, day phases, and reset (SIM-13..SIM-18, §7.3)', () =
     const atDay11 = engine.getSnapshot();
     expect(atDay11.clock.stepCount).toBe(24000);
     expect(atDay11.clock.day).toBe(11);
+    expect(atDay11.clock.biologicalDay).toBe(11);
     expect(atDay11.clock.stepOfDay).toBe(0);
     expect(atDay11.clock.timeOfDay).toBe(0);
     expect(atDay11.clock.elapsedTime).toBe(1200);
     expect(boundaryDays).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(sunriseSteps).toEqual([
+      2400, 4800, 7200, 9600, 12000, 14400, 16800, 19200, 21600, 24000,
+    ]);
 
-    // History has Day 0 + Days 1..10 = 11 snapshots
+    // History has Day 0 + biological Days 1..10 = 11 snapshots
     expect(engine.getStatisticsHistory().map((s) => s.day)).toEqual([
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
     ]);
+  });
+
+  it('derives midnight and sunrise steps dynamically for custom lighting schedules without resetting counters at sunrise', () => {
+    const boundarySteps: number[] = [];
+    const sunriseSteps: number[] = [];
+
+    const ecology: EcologyStepDelegate = {
+      processExpiredLifespans() {},
+      processDailyBoundary(ctx, captureDailySnapshot) {
+        boundarySteps.push(ctx.world.clock.stepCount);
+        captureDailySnapshot();
+        for (const hive of ctx.world.hives.values()) {
+          hive.dailyBirths = 0;
+          hive.dailyDeaths = 0;
+        }
+        ctx.world.dailyEvents = createEmptyDailyEventCounters();
+      },
+      processSunrise(ctx) {
+        sunriseSteps.push(ctx.world.clock.stepCount);
+      },
+      updateBeesAndInteractions(ctx) {
+        // Record a post-midnight event between midnight (step 1050) and sunrise (step 1200)
+        if (ctx.world.clock.stepCount === 1100) {
+          ctx.world.dailyEvents.totalNectarCollected += 7;
+        }
+      },
+    };
+
+    // Custom 60s day: dawn 5, daylight 35, sunset 5, night 15 -> midnight 52.5s (step 1050), sunrise 60s (step 1200)
+    const engine = createSimulationEngine(
+      {
+        genetics: createTestGeneticsProvider(),
+        ecology,
+        analytics: createTestAnalyticsProvider(),
+      },
+      {
+        seed: 21,
+        config: {
+          time: {
+            dayDuration: 60,
+            dawnDuration: 5,
+            daylightDuration: 35,
+            sunsetDuration: 5,
+            nightDuration: 15,
+          },
+        },
+      },
+    );
+
+    engine.stepMany(1200);
+    expect(boundarySteps).toEqual([1050]);
+    expect(sunriseSteps).toEqual([1200]);
+    // Sunrise must NOT reset biological counters accumulated after midnight
+    expect(engine.getSnapshot().dailyEvents.totalNectarCollected).toBe(7);
+    expect(engine.getSnapshot().clock.day).toBe(2);
+    expect(engine.getSnapshot().clock.biologicalDay).toBe(2);
   });
 
   it('SIM-11: entity IDs are never reused after removal and subsequent births within a run', () => {
@@ -312,6 +400,7 @@ describe('simulation clock, day phases, and reset (SIM-13..SIM-18, §7.3)', () =
       processDailyBoundary(_ctx, capture) {
         capture();
       },
+      processSunrise() {},
       updateBeesAndInteractions(ctx) {
         if (ctx.world.clock.stepCount === 1) {
           expect(
@@ -431,16 +520,16 @@ describe('simulation clock, day phases, and reset (SIM-13..SIM-18, §7.3)', () =
 });
 
 describe('8-stage orchestration, lifecycle queues, stationary entities, and dead targets (SIM-23, SIM-24, SIM-33, SIM-34)', () => {
-  it('executes stages in exact ARCHITECTURE §7.4 order and captures daily snapshot before resets', () => {
+  it('executes stages in exact ARCHITECTURE §7.4 order at midnight (step 2100) and captures daily snapshot before resets', () => {
     const events: string[] = [];
     let snapshotBeesAtDay1 = -1;
     let starvationDeathsInDay1Snapshot = -1;
 
     const ecology: EcologyStepDelegate = {
       processExpiredLifespans(ctx) {
-        if (ctx.world.clock.stepCount === 2400) {
+        if (ctx.world.clock.stepCount === 2100) {
           events.push('stage2:lifespans');
-          // Kill one flower on the exact day boundary to verify Stage 2 runs before Stage 3 snapshot
+          // Kill one flower on the exact midnight boundary to verify Stage 2 runs before Stage 3 snapshot
           const firstFlowerId = ctx.world.flowers.keys().next().value;
           if (firstFlowerId) {
             ctx.removeFlowerNow(firstFlowerId);
@@ -462,10 +551,13 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
         }
         ctx.world.dailyEvents = createEmptyDailyEventCounters();
       },
+      processSunrise() {
+        events.push('stage3:sunrise');
+      },
       updateBeesAndInteractions(ctx) {
-        if (ctx.world.clock.stepCount === 2400) {
+        if (ctx.world.clock.stepCount === 2100) {
           events.push('stage4-6:interactions');
-          // Queue a newborn bee; it must NOT yet be in world.bees until Stage 7
+          // Queue a newborn bee during darkness; it must NOT yet be in world.bees until Stage 7
           const countBefore = ctx.world.bees.size;
           const firstHiveId = ctx.world.hives.keys().next().value!;
           const queued = ctx.queueBeeBirth(firstHiveId, makeValidBeeGenome());
@@ -497,7 +589,8 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
       { seed: 11 },
     );
 
-    engine.stepMany(2400);
+    // V1 refinement: biological day 1 completes at midnight (step 2100, t = 105s) instead of 2400
+    engine.stepMany(2100);
 
     expect(events).toEqual([
       'stage2:lifespans',
@@ -507,24 +600,75 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
       'stage4-6:interactions',
     ]);
 
-    // Day 1 snapshot saw post-starvation bee count (45 - 1 = 44) and starvation counter = 1
+    // Biological Day 1 snapshot saw post-starvation bee count (45 - 1 = 44) and starvation counter = 1
     expect(snapshotBeesAtDay1).toBe(44);
     expect(starvationDeathsInDay1Snapshot).toBe(1);
 
-    // After Stage 7 applied the pending newborn, Day 2 starts with 45 bees (44 + 1 newborn)
+    // After Stage 7 applied the pending newborn, biological Day 2 starts with 45 bees (44 + 1 newborn)
     const snap = engine.getSnapshot();
     expect(snap.bees.size).toBe(45);
     expect(snap.flowers.size).toBe(59);
-    // Daily counters were reset before Stage 4-6; newborn applied in Stage 7 incremented Day 2 beeBirths to 1
+    // Daily counters were reset before Stage 4-6; newborn applied in Stage 7 incremented biological Day 2 beeBirths to 1
     expect(snap.dailyEvents.beeStarvationDeaths).toBe(0);
     expect(snap.dailyEvents.flowerDeaths).toBe(0);
     expect(snap.dailyEvents.beeBirths).toBe(1);
 
-    // Newborn starts at age 0, birthTime = 120, exemptFromDailySurvival = true
-    const newborn = Array.from(snap.bees.values()).find((b) => b.birthTime === 120);
+    // Newborn born at midnight (t = 105s, isDark === true) starts at age 0, exempt, and resting_in_hive
+    const newborn = Array.from(snap.bees.values()).find((b) => b.birthTime === 105);
     expect(newborn).toBeDefined();
     expect(newborn!.age).toBe(0);
     expect(newborn!.exemptFromDailySurvival).toBe(true);
+    expect(newborn!.state).toBe('resting_in_hive');
+  });
+
+  it('spawns daytime newborn bees in searching state and darkness newborn bees in resting_in_hive state', () => {
+    const ecology: EcologyStepDelegate = {
+      processExpiredLifespans() {},
+      processDailyBoundary(_ctx, capture) {
+        capture();
+      },
+      processSunrise() {},
+      updateBeesAndInteractions(ctx) {
+        const hiveId = ctx.world.hives.keys().next().value!;
+        // Step 500 = 25s (daylight, isDark === false)
+        // Step 1800 = 90s (night, isDark === true)
+        if (ctx.world.clock.stepCount === 500 || ctx.world.clock.stepCount === 1800) {
+          expect(ctx.queueBeeBirth(hiveId, makeValidBeeGenome())).toBe(true);
+        }
+      },
+    };
+
+    const engine = createSimulationEngine(
+      { genetics: createTestGeneticsProvider(), ecology },
+      {
+        seed: 19,
+        config: {
+          population: {
+            hiveCount: 1,
+            initialBeesPerHive: 1,
+            maxBeesPerHive: 10,
+            maxDailyBirthsPerHive: 10,
+            initialFlowerPatches: 0,
+          },
+        },
+      },
+    );
+
+    engine.stepMany(500);
+    const daytimeNewborn = Array.from(engine.getSnapshot().bees.values()).find(
+      (b) => b.birthTime === 25,
+    );
+    expect(daytimeNewborn).toBeDefined();
+    expect(daytimeNewborn!.state).toBe('searching');
+    expect(daytimeNewborn!.exemptFromDailySurvival).toBe(true);
+
+    engine.stepMany(1300); // step 1800 = 90s (night begins)
+    const nightNewborn = Array.from(engine.getSnapshot().bees.values()).find(
+      (b) => b.birthTime === 90,
+    );
+    expect(nightNewborn).toBeDefined();
+    expect(nightNewborn!.state).toBe('resting_in_hive');
+    expect(nightNewborn!.exemptFromDailySurvival).toBe(true);
   });
 
   it('SIM-33: prevents overlapping simultaneous flower births within the same step', () => {
@@ -536,6 +680,7 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
       processDailyBoundary(_ctx, capture) {
         capture();
       },
+      processSunrise() {},
       updateBeesAndInteractions(ctx) {
         if (ctx.world.clock.stepCount !== 1) return;
         const genome = makeValidFlowerGenome({ petalSize: 5 });
@@ -583,6 +728,7 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
       processDailyBoundary(_ctx, capture) {
         capture();
       },
+      processSunrise() {},
       updateBeesAndInteractions(ctx) {
         if (ctx.world.clock.stepCount !== 1) return;
         const hiveId = ctx.world.hives.keys().next().value!;
@@ -632,6 +778,7 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
       processDailyBoundary(_ctx, capture) {
         capture();
       },
+      processSunrise() {},
       updateBeesAndInteractions(ctx) {
         if (ctx.world.clock.stepCount !== 1) return;
         const hiveId = ctx.world.hives.keys().next().value!;
@@ -677,6 +824,7 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
       processDailyBoundary(_ctx, capture) {
         capture();
       },
+      processSunrise() {},
       updateBeesAndInteractions(ctx: SimulationStepContext) {
         const bee = Array.from(ctx.world.bees.values())[0];
         if (!bee) return;
@@ -784,6 +932,15 @@ describe('read-only snapshot protection (FND-11)', () => {
     // Snapshot clock, dailyEvents, and config are frozen
     expect(() => {
       (snap.clock as { day: number }).day = 999;
+    }).toThrow(TypeError);
+    expect(() => {
+      (snap.clock as { biologicalDay: number }).biologicalDay = 999;
+    }).toThrow(TypeError);
+    expect(() => {
+      (snap.clock as { isDark: boolean }).isDark = true;
+    }).toThrow(TypeError);
+    expect(() => {
+      (snap.clock as { isPostMidnightNight: boolean }).isPostMidnightNight = true;
     }).toThrow(TypeError);
     expect(() => {
       (snap.dailyEvents as { beeBirths: number }).beeBirths = 999;

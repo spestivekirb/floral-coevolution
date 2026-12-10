@@ -297,7 +297,7 @@ describe('Bee behaviour FSM and state transitions (ECO-14 through ECO-23)', () =
   it('ECO-14 through ECO-18: travels to flower, enters handling, resolves visit once after 1s, and resumes searching below threshold', () => {
     const hive = makeHive('hive-1', { position: { x: 10, z: 10 } });
     const flower = makeFlower('f-1', {
-      position: { x: 50.1, z: 50 },
+      position: { x: 50.3, z: 50 },
       genome: makeFlowerGenome({
         petalSize: 6,
         corollaDepth: 5,
@@ -306,7 +306,7 @@ describe('Bee behaviour FSM and state transitions (ECO-14 through ECO-23)', () =
         reproductiveInvestment: 0.5,
       }),
     });
-    // flightSpeed = 5 -> 100/120 = 0.833333 u/s -> 0.0416667 u/step -> 3 steps to cover 0.1u
+    // flightSpeed = 5 with 3.0x multiplier -> 300/120 = 2.5 u/s -> 0.125 u/step -> 3 steps to cover 0.3u
     const bee = makeBee('bee-1', hive.id, {
       position: { x: 50, z: 50 },
       state: 'searching',
@@ -320,7 +320,7 @@ describe('Bee behaviour FSM and state transitions (ECO-14 through ECO-23)', () =
     delegate.updateBeesAndInteractions(ctx);
     expect(bee.state).toBe('travelling_to_flower');
     expect(bee.targetFlowerId).toBe('f-1');
-    expect(distance2D(bee.position, flower.position)).toBeLessThan(0.1);
+    expect(distance2D(bee.position, flower.position)).toBeLessThan(0.3);
 
     // Step 2: still travelling
     delegate.updateBeesAndInteractions(ctx);
@@ -358,7 +358,7 @@ describe('Bee behaviour FSM and state transitions (ECO-14 through ECO-23)', () =
   it('ECO-19, ECO-20, ECO-21, ECO-22, ECO-23: returns directly to hive on >= 5 nectar, retains excess, never diverts, deposits all, resumes searching', () => {
     const hive = makeHive('hive-1', { position: { x: 50, z: 50 } });
     const visitedFlower = makeFlower('f-1', {
-      position: { x: 50.1, z: 50 },
+      position: { x: 50.3, z: 50 },
       genome: makeFlowerGenome({
         petalSize: 4,
         corollaDepth: 5,
@@ -367,7 +367,7 @@ describe('Bee behaviour FSM and state transitions (ECO-14 through ECO-23)', () =
       }),
     });
     const temptingFlower = makeFlower('f-tempt', {
-      position: { x: 50.05, z: 50 },
+      position: { x: 50.15, z: 50 },
       genome: makeFlowerGenome({
         petalSize: 6,
         corollaDepth: 5,
@@ -376,7 +376,7 @@ describe('Bee behaviour FSM and state transitions (ECO-14 through ECO-23)', () =
       }),
     });
     const bee = makeBee('bee-1', hive.id, {
-      position: { x: 50.1, z: 50 },
+      position: { x: 50.3, z: 50 },
       state: 'handling_flower',
       targetFlowerId: visitedFlower.id,
       handlingRemaining: 0.05,
