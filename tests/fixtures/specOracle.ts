@@ -220,7 +220,7 @@ export function oracleSelectionProbabilities(scores: readonly number[]): number[
 /** DESIGN.md §6.2 + V1 §3 — daily uninterrupted travel distance with multiplier. */
 export function oracleDailyTravelDistance(
   flightSpeedGene: number,
-  multiplier = SPEC.flightSpeedMultiplier,
+  multiplier: number = SPEC.flightSpeedMultiplier,
 ): number {
   return (20 + 16 * flightSpeedGene) * multiplier;
 }
@@ -228,8 +228,8 @@ export function oracleDailyTravelDistance(
 /** DESIGN.md §6.2 + V1 §3 — world flight speed (units per simulated second). */
 export function oracleWorldFlightSpeed(
   flightSpeedGene: number,
-  dayDuration = SPEC.dayDuration,
-  multiplier = SPEC.flightSpeedMultiplier,
+  dayDuration: number = SPEC.dayDuration,
+  multiplier: number = SPEC.flightSpeedMultiplier,
 ): number {
   return oracleDailyTravelDistance(flightSpeedGene, multiplier) / dayDuration;
 }
@@ -238,8 +238,8 @@ export function oracleWorldFlightSpeed(
 export function oracleEstimatedReturnTime(
   distance: number,
   flightSpeedGene: number,
-  dayDuration = SPEC.dayDuration,
-  multiplier = SPEC.flightSpeedMultiplier,
+  dayDuration: number = SPEC.dayDuration,
+  multiplier: number = SPEC.flightSpeedMultiplier,
 ): number {
   return distance / oracleWorldFlightSpeed(flightSpeedGene, dayDuration, multiplier);
 }
@@ -247,8 +247,8 @@ export function oracleEstimatedReturnTime(
 /** V1 §4 — remaining simulated seconds until darkness begins (0 during darkness). */
 export function oracleTimeUntilDarkness(
   timeOfDay: number,
-  darknessStartTime = SPEC.darknessStartTime,
-  dayDuration = SPEC.dayDuration,
+  darknessStartTime: number = SPEC.darknessStartTime,
+  dayDuration: number = SPEC.dayDuration,
 ): number {
   const t = ((timeOfDay % dayDuration) + dayDuration) % dayDuration;
   return Math.max(0, darknessStartTime - t);

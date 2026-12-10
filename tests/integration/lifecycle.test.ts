@@ -14,10 +14,18 @@ import {
   makeBeeGenome,
 } from '../fixtures/index.ts';
 
-describe('INT-04 — Daily Lifecycle', () => {
-  it('evaluates survival, exempts newborns on partial birth day, captures pre-reset stats, replenishes flowers, clears pollen memory, and retains carried/credit nectar', () => {
-    // Non-matching bee colour + selectivity=1 prevents any unintended foraging during the lifecycle test
-    const nonForagingBeeGenome = makeBeeGenome({
+describe('INT-04 — Daily Lifecycle (Midnight Biological Boundary & Sunrise Wake)', () => {
+  it('evaluates survival at midnight, preserves carried/credit nectar for outside returning bees, keeps resting bees resting until sunrise, and performs no biological reset at sunrise', () => {
+    // Non-matching bee colour + selectivity=1 prevents unintended foraging during the lifecycle test
+    const slowNonForagingBeeGenome = makeBeeGenome({
+      preferredColor: { r: 0, g: 0, b: 0 },
+      colorSelectivity: 1,
+      proboscisLength: 7,
+      bodyWidth: 6,
+      flightSpeed: 1, // 0.9 u/s -> diagonal distance 125.86 takes 139.8s (> 105s midnight!)
+      detectionRadius: 6,
+    });
+    const restingBeeGenome = makeBeeGenome({
       preferredColor: { r: 0, g: 0, b: 0 },
       colorSelectivity: 1,
       proboscisLength: 5,
@@ -28,7 +36,8 @@ describe('INT-04 — Daily Lifecycle', () => {
 
     let hiveId = '';
     let flowerId = '';
-    let survivorId = '';
+    let outsideSurvivorId = '';
+    let restingSurvivorId = '';
     let starvingId = '';
     let newbornId = '';
 
@@ -38,8 +47,8 @@ describe('INT-04 — Daily Lifecycle', () => {
         hiveId = h.nextId('hive');
         const hive = h.createHive({
           id: hiveId,
-          position: { x: 50, z: 50 },
-          founderGenome: nonForagingBeeGenome,
+          position: { x: 10, z: 10 },
+          founderGenome: restingBeeGenome,
         });
         hive.dailyBirths = 2;
         hive.dailyDeaths = 1;
@@ -50,41 +59,58 @@ describe('INT-04 — Daily Lifecycle', () => {
         const flower = h.createFlower({
           id: flowerId,
           genome: REFERENCE_FLOWER_GENOME, // RGB(200,60,120) != RGB(0,0,0)
-          position: { x: 15, z: 15 },
+          position: { x: 25, z: 25 },
         });
         flower.remainingNectarVisits = 0; // depleted
         h.addFlower(flower);
 
-        survivorId = h.nextId('bee');
-        const survivor = h.createBee({
-          id: survivorId,
+        // Slow quota-satisfied bee far from hive: still in returning_to_hive_for_night at midnight (105s)
+        // and even at sunrise (120s), proving carriedNectar & depositedNectarCredit survive midnight!
+        outsideSurvivorId = h.nextId('bee');
+        const outsideSurvivor = h.createBee({
+          id: outsideSurvivorId,
           hiveId,
-          genome: nonForagingBeeGenome,
-          position: { x: 50, z: 50 },
+          genome: slowNonForagingBeeGenome,
+          position: { x: 99, z: 99 },
           birthTime: 0,
           exemptFromDailySurvival: false,
         });
-        survivor.dailyNectarCollected = 3; // exact threshold
-        survivor.lifetimeNectarCollected = 3;
-        survivor.carriedNectar = 3; // undeposited still counts for survival (ECO-76) & retained across days
-        survivor.depositedNectarCredit = 4; // retained across days
-        survivor.pollenMemory = {
+        outsideSurvivor.dailyNectarCollected = 3; // exact survival threshold
+        outsideSurvivor.lifetimeNectarCollected = 3;
+        outsideSurvivor.carriedNectar = 3; // undeposited counts for survival (ECO-76) & retained across midnight
+        outsideSurvivor.depositedNectarCredit = 4; // retained across midnight
+        outsideSurvivor.pollenMemory = {
           flowerId,
           flowerGenome: REFERENCE_FLOWER_GENOME,
           hasPollen: true,
         };
-        h.addBee(survivor);
+        h.addBee(outsideSurvivor);
+
+        // Quota-satisfied bee near hive: returns predictively, deposits 0 carried, rests inside hive before midnight
+        restingSurvivorId = h.nextId('bee');
+        const restingSurvivor = h.createBee({
+          id: restingSurvivorId,
+          hiveId,
+          genome: restingBeeGenome,
+          position: { x: 12, z: 10 },
+          birthTime: 0,
+          exemptFromDailySurvival: false,
+        });
+        restingSurvivor.dailyNectarCollected = 3;
+        restingSurvivor.lifetimeNectarCollected = 3;
+        restingSurvivor.depositedNectarCredit = 2;
+        h.addBee(restingSurvivor);
 
         starvingId = h.nextId('bee');
         const starving = h.createBee({
           id: starvingId,
           hiveId,
-          genome: nonForagingBeeGenome,
+          genome: restingBeeGenome,
           position: { x: 50, z: 50 },
           birthTime: 0,
           exemptFromDailySurvival: false,
         });
-        starving.dailyNectarCollected = 2; // below 3 -> dies
+        starving.dailyNectarCollected = 2; // below 3 -> starves at midnight
         starving.lifetimeNectarCollected = 2;
         starving.carriedNectar = 2;
         starving.depositedNectarCredit = 3;
@@ -94,7 +120,7 @@ describe('INT-04 — Daily Lifecycle', () => {
         const newborn = h.createBee({
           id: newbornId,
           hiveId,
-          genome: nonForagingBeeGenome,
+          genome: restingBeeGenome,
           position: { x: 50, z: 50 },
           birthTime: 60,
           exemptFromDailySurvival: true,
@@ -103,15 +129,17 @@ describe('INT-04 — Daily Lifecycle', () => {
       },
     });
 
-    const monitor = new ContinuousInvariantMonitor();
+    const monitor = new ContinuousInvariantMonitor({ enforceNocturnalRules: true });
 
     // Advance to step 2099 (104.95s, just before Midnight 1 biological boundary)
     engine.stepMany(2099);
     const beforeMidnightSnap = engine.getSnapshot();
-    expect(beforeMidnightSnap.bees.size).toBe(3);
+    expect(beforeMidnightSnap.bees.size).toBe(4);
     expect(beforeMidnightSnap.clock.day).toBe(1);
     expect(beforeMidnightSnap.clock.biologicalDay).toBe(1);
     expect(beforeMidnightSnap.clock.isPostMidnightNight).toBe(false);
+    expect(beforeMidnightSnap.bees.get(restingSurvivorId)!.state).toBe('resting_in_hive');
+    expect(beforeMidnightSnap.bees.get(outsideSurvivorId)!.state).toBe('returning_to_hive_for_night');
 
     // Step 2100 (105.0s): crosses Midnight 1 biological boundary (biologicalDay 1 -> 2)
     engine.step();
@@ -123,20 +151,30 @@ describe('INT-04 — Daily Lifecycle', () => {
     expect(midnight1Snap.clock.isPostMidnightNight).toBe(true);
 
     // Survival evaluation
-    expect(midnight1Snap.bees.has(survivorId)).toBe(true);
+    expect(midnight1Snap.bees.has(outsideSurvivorId)).toBe(true);
+    expect(midnight1Snap.bees.has(restingSurvivorId)).toBe(true);
     expect(midnight1Snap.bees.has(starvingId)).toBe(false);
     expect(midnight1Snap.bees.has(newbornId)).toBe(true);
 
-    // Survivor resets & retentions
-    const surv = midnight1Snap.bees.get(survivorId)!;
-    expect(surv.dailyNectarCollected).toBe(0);
-    expect(surv.pollenMemory).toBeNull();
-    expect(surv.carriedNectar).toBe(3);
-    expect(surv.depositedNectarCredit).toBe(4);
-    expect(surv.lifetimeNectarCollected).toBe(3);
+    // Outside surviving bee: daily nectar & pollen cleared, carried & credit retained, MUST stay returning_to_hive_for_night!
+    const outSurv = midnight1Snap.bees.get(outsideSurvivorId)!;
+    expect(outSurv.dailyNectarCollected).toBe(0);
+    expect(outSurv.pollenMemory).toBeNull();
+    expect(outSurv.carriedNectar).toBe(3);
+    expect(outSurv.depositedNectarCredit).toBe(4);
+    expect(outSurv.lifetimeNectarCollected).toBe(3);
+    expect(outSurv.state).toBe('returning_to_hive_for_night');
 
-    // Newborn exemption cleared for future complete biological days
-    expect(midnight1Snap.bees.get(newbornId)!.exemptFromDailySurvival).toBe(false);
+    // Resting bee stays resting inside hive across midnight; credit preserved
+    const restSurv = midnight1Snap.bees.get(restingSurvivorId)!;
+    expect(restSurv.state).toBe('resting_in_hive');
+    expect(restSurv.dailyNectarCollected).toBe(0);
+    expect(restSurv.depositedNectarCredit).toBe(2);
+
+    // Newborn exemption cleared for future complete biological days AND forced into post-midnight night return
+    const newbornAfter = midnight1Snap.bees.get(newbornId)!;
+    expect(newbornAfter.exemptFromDailySurvival).toBe(false);
+    expect(newbornAfter.state).toBe('returning_to_hive_for_night');
 
     // Flower replenished to 4 daily visits at midnight
     expect(midnight1Snap.flowers.get(flowerId)!.remainingNectarVisits).toBe(4);
@@ -152,7 +190,7 @@ describe('INT-04 — Daily Lifecycle', () => {
     expect(history).toHaveLength(2); // Day 0 + Bio Day 1
     const day1Stats = history[1]!;
     expect(day1Stats.day).toBe(1);
-    expect(day1Stats.beePopulation).toBe(2);
+    expect(day1Stats.beePopulation).toBe(3);
     expect(day1Stats.events.beeStarvationDeaths).toBe(1);
     expect(day1Stats.events.beeDeaths).toBe(1);
     expect(day1Stats.hives[0]!.dailyBirths).toBe(2);
@@ -161,23 +199,26 @@ describe('INT-04 — Daily Lifecycle', () => {
 
     expect(monitor.check(midnight1Snap, history)).toEqual([]);
 
-    // Step 2400 (120.0s, Sunrise Day 2): lighting day advances without a biological reset
+    // Step 2400 (120.0s, Sunrise Day 2): lighting day advances without a biological reset;
+    // resting bee wakes up, late outside returner transitions to daytime 'returning_to_hive'!
     engine.stepMany(300);
     const sunrise2Snap = engine.getSnapshot();
     expect(sunrise2Snap.clock.day).toBe(2);
     expect(sunrise2Snap.clock.biologicalDay).toBe(2);
     expect(sunrise2Snap.clock.stepOfDay).toBe(0);
     expect(sunrise2Snap.clock.isDark).toBe(false);
-    expect(sunrise2Snap.bees.size).toBe(2);
+    expect(sunrise2Snap.bees.size).toBe(3);
+    expect(sunrise2Snap.bees.get(restingSurvivorId)!.state).toBe('searching');
+    expect(sunrise2Snap.bees.get(outsideSurvivorId)!.state).toBe('returning_to_hive');
     expect(engine.getStatisticsHistory()).toHaveLength(2); // no extra snapshot at sunrise
 
-    // Advance across Midnight 2 boundary (step 4500) -> newborn now subject to survival and starves (ECO-78)
+    // Advance across Midnight 2 boundary (step 4500) -> all 3 bees had 0 nectar collected on Bio Day 2 and starve
     engine.stepMany(2100);
     const midnight2Snap = engine.getSnapshot();
     expect(midnight2Snap.clock.biologicalDay).toBe(3);
     expect(midnight2Snap.bees.size).toBe(0);
     const day2Stats = engine.getStatisticsHistory()[2]!;
-    expect(day2Stats.events.beeStarvationDeaths).toBe(2);
+    expect(day2Stats.events.beeStarvationDeaths).toBe(3);
     expect(monitor.check(midnight2Snap, engine.getStatisticsHistory())).toEqual([]);
   });
 });
