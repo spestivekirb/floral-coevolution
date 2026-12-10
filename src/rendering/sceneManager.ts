@@ -251,7 +251,7 @@ export class SceneSynchronizer {
     }
 
     const target = this.getEntityObject(this.selectedEntity);
-    if (!target) {
+    if (!target || !target.visible) {
       this.selectionHighlight.hide();
       return;
     }

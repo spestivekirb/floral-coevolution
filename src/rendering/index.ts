@@ -168,6 +168,7 @@ export {
   CameraController,
   EntityPicker,
   findEntitySelectionFromObject,
+  isObjectVisible,
   isPointerClick,
   pickEntityFromIntersections,
   type EntityPickerOptions,
