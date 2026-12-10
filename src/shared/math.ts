@@ -86,15 +86,17 @@ export function getFlowerRadius(
 
 /**
  * Calculates a bee's movement speed in world units per simulated second.
- * Formula: (dailyTravelDistanceBase + dailyTravelDistancePerSpeedLevel * flightSpeed) / dayDuration.
+ * Formula:
+ *   ((dailyTravelDistanceBase + dailyTravelDistancePerSpeedLevel * flightSpeed) * flightSpeedMultiplier) / dayDuration
  */
 export function getWorldFlightSpeed(
   flightSpeed: number,
   config: SimulationConfig = DEFAULT_SIMULATION_CONFIG,
 ): number {
   const dailyDistance =
-    config.behavior.dailyTravelDistanceBase +
-    config.behavior.dailyTravelDistancePerSpeedLevel * flightSpeed;
+    (config.behavior.dailyTravelDistanceBase +
+      config.behavior.dailyTravelDistancePerSpeedLevel * flightSpeed) *
+    config.behavior.flightSpeedMultiplier;
   return dailyDistance / config.time.dayDuration;
 }
 

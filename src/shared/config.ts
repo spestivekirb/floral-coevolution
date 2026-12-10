@@ -107,6 +107,7 @@ export const DEFAULT_SIMULATION_CONFIG: SimulationConfig = deepFreeze({
     petalSizeAttractionWeight: 0.4,
     dailyTravelDistanceBase: 20,
     dailyTravelDistancePerSpeedLevel: 16,
+    flightSpeedMultiplier: 3.0,
     minWorldDetectionRadius: 5,
     maxWorldDetectionRadius: 30,
   },
@@ -503,6 +504,9 @@ export function validateSimulationConfig(
   ) {
     errors.push('behavior daily travel distance parameters must be valid.');
   }
+  if (!isFinitePositive(behavior.flightSpeedMultiplier)) {
+    errors.push('behavior.flightSpeedMultiplier must be a positive finite number.');
+  }
   if (
     !isFinitePositive(behavior.minWorldDetectionRadius) ||
     !isFinitePositive(behavior.maxWorldDetectionRadius) ||
@@ -583,11 +587,13 @@ export function deriveSimulationConfig(
   const { environment, time, population, genetics, behavior, lifespan } = config;
 
   const minDailyTravel =
-    behavior.dailyTravelDistanceBase +
-    behavior.dailyTravelDistancePerSpeedLevel * genetics.bee.flightSpeedMin;
+    (behavior.dailyTravelDistanceBase +
+      behavior.dailyTravelDistancePerSpeedLevel * genetics.bee.flightSpeedMin) *
+    behavior.flightSpeedMultiplier;
   const maxDailyTravel =
-    behavior.dailyTravelDistanceBase +
-    behavior.dailyTravelDistancePerSpeedLevel * genetics.bee.flightSpeedMax;
+    (behavior.dailyTravelDistanceBase +
+      behavior.dailyTravelDistancePerSpeedLevel * genetics.bee.flightSpeedMax) *
+    behavior.flightSpeedMultiplier;
 
   return {
     initialFlowerPopulation:

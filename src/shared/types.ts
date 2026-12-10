@@ -424,6 +424,8 @@ export interface BehaviorConfig {
   readonly petalSizeAttractionWeight: number;
   readonly dailyTravelDistanceBase: number;
   readonly dailyTravelDistancePerSpeedLevel: number;
+  /** Global multiplier applied to bee flight speed (default 3.0). */
+  readonly flightSpeedMultiplier: number;
   readonly minWorldDetectionRadius: number;
   readonly maxWorldDetectionRadius: number;
 }

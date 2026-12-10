@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createSimulationConfig } from '../../src/shared/config.ts';
 import {
   clamp,
   computeSimulationClock,
@@ -58,10 +59,37 @@ describe('derived biological and environmental scale helpers', () => {
     expect(getFlowerRadius(10)).toBeCloseTo(2.0, 10);
   });
 
-  it('matches flight speed table in DESIGN.md §6.2', () => {
-    expect(getWorldFlightSpeed(1)).toBeCloseTo(0.3, 10);
-    expect(getWorldFlightSpeed(5)).toBeCloseTo(100 / 120, 10);
-    expect(getWorldFlightSpeed(10)).toBeCloseTo(1.5, 10);
+  it('computes flight speeds with default 3.0 flightSpeedMultiplier and custom multipliers', () => {
+    // Default 3.0x: gene 1 -> 108/120 = 0.9, gene 5 -> 300/120 = 2.5, gene 10 -> 540/120 = 4.5
+    expect(getWorldFlightSpeed(1)).toBeCloseTo(0.9, 10);
+    expect(getWorldFlightSpeed(5)).toBeCloseTo(2.5, 10);
+    expect(getWorldFlightSpeed(10)).toBeCloseTo(4.5, 10);
+
+    // Custom multiplier 1.0x preserves base travel distance formula
+    const mult1 = createSimulationConfig({ behavior: { flightSpeedMultiplier: 1.0 } });
+    expect(getWorldFlightSpeed(1, mult1)).toBeCloseTo(0.3, 10);
+    expect(getWorldFlightSpeed(5, mult1)).toBeCloseTo(100 / 120, 10);
+    expect(getWorldFlightSpeed(10, mult1)).toBeCloseTo(1.5, 10);
+
+    // Custom multiplier 2.0x and 4.0x
+    const mult2 = createSimulationConfig({ behavior: { flightSpeedMultiplier: 2.0 } });
+    expect(getWorldFlightSpeed(5, mult2)).toBeCloseTo(200 / 120, 10);
+
+    const mult4 = createSimulationConfig({ behavior: { flightSpeedMultiplier: 4.0 } });
+    expect(getWorldFlightSpeed(10, mult4)).toBeCloseTo(6.0, 10);
+
+    // Interaction with custom dayDuration
+    const customDay = createSimulationConfig({
+      behavior: { flightSpeedMultiplier: 3.0 },
+      time: {
+        dayDuration: 60,
+        dawnDuration: 5,
+        daylightDuration: 35,
+        sunsetDuration: 5,
+        nightDuration: 15,
+      },
+    });
+    expect(getWorldFlightSpeed(5, customDay)).toBeCloseTo(5.0, 10);
   });
 
   it('matches detection radius scaling in DESIGN.md §6.2', () => {
