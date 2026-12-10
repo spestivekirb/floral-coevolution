@@ -199,8 +199,35 @@ describe('SimulationControls (UI-01 through UI-10)', () => {
     );
 
     expect(html).toContain('Pause');
+    expect(html).toContain('Day 1');
+    expect(html).toContain('Bio Day 1');
     expect(html).toContain('Night');
+    expect(html).not.toContain('Post-Midnight');
     expect(html).toContain('12345');
+  });
+
+  it('distinguishes lighting Day from Biological Day and indicates Post-Midnight after midnight', () => {
+    // 110s into lighting day 1 (midnight is at 105s -> step 2100): Day 1, Bio Day 2, Post-Midnight
+    const clock = computeSimulationClock(2200, DEFAULT_SIMULATION_CONFIG);
+    const html = renderToStaticMarkup(
+      createElement(SimulationControls, {
+        isRunning: true,
+        speed: 5,
+        seed: 77,
+        clock,
+        flowerPopulation: 40,
+        beePopulation: 30,
+        onTogglePlay: vi.fn(),
+        onSpeedChange: vi.fn(),
+        onRestartSameSeed: vi.fn(),
+        onRestartNewSeed: vi.fn(),
+      }),
+    );
+
+    expect(html).toContain('Day 1');
+    expect(html).toContain('Bio Day 2');
+    expect(html).toContain('01:50 / 02:00');
+    expect(html).toContain('Night (Post-Midnight)');
   });
 });
 
@@ -314,6 +341,93 @@ describe('EntityInspector (UI-11 through UI-20)', () => {
     expect(html).toContain('bee-dead-99');
     expect(html).toContain('no longer living');
     expect(html).toContain('Clear Selection');
+  });
+
+  it('displays nocturnal returning bee state with clickable hive target', () => {
+    const nightReturningBee = makeBee('bee-night-1', 'hive-1', {
+      state: 'returning_to_hive_for_night',
+      targetFlowerId: null,
+      exploreTarget: null,
+    });
+    const nightSnapshot = makeSnapshot({
+      flowers: [flower],
+      bees: [nightReturningBee],
+      hives: [hive1],
+      stepCount: 2000,
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(EntityInspector, {
+        selection: { kind: 'bee', id: 'bee-night-1' },
+        snapshot: nightSnapshot,
+        onSelectEntity: vi.fn(),
+      }),
+    );
+
+    expect(html).toContain('Returning to hive (night)');
+    expect(html).toContain('hive-1');
+    expect(html).not.toContain('Alive and resting inside');
+  });
+
+  it('displays resting bee state with graceful inside-hive notice and hive link', () => {
+    const restingBee = makeBee('bee-rest-1', 'hive-1', {
+      state: 'resting_in_hive',
+      targetFlowerId: null,
+      exploreTarget: null,
+      position: { x: 50, z: 50 },
+    });
+    const nightSnapshot = makeSnapshot({
+      flowers: [flower],
+      bees: [restingBee],
+      hives: [hive1],
+      stepCount: 2200,
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(EntityInspector, {
+        selection: { kind: 'bee', id: 'bee-rest-1' },
+        snapshot: nightSnapshot,
+        onSelectEntity: vi.fn(),
+      }),
+    );
+
+    expect(html).toContain('Resting in hive');
+    expect(html).toContain('Alive and resting inside');
+    expect(html).toContain('until sunrise');
+    expect(html).toContain('hive-1');
+  });
+
+  it('retains resting member bees in Hive inspector with clear nocturnal status labels', () => {
+    const restingBee = makeBee('bee-rest-1', 'hive-1', {
+      state: 'resting_in_hive',
+      targetFlowerId: null,
+      carriedNectar: 0,
+    });
+    const nightReturningBee = makeBee('bee-night-2', 'hive-1', {
+      state: 'returning_to_hive_for_night',
+      targetFlowerId: null,
+      carriedNectar: 3,
+    });
+    const nightSnapshot = makeSnapshot({
+      flowers: [flower],
+      bees: [restingBee, nightReturningBee],
+      hives: [hive1],
+      stepCount: 2150,
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(EntityInspector, {
+        selection: { kind: 'hive', id: 'hive-1' },
+        snapshot: nightSnapshot,
+        onSelectEntity: vi.fn(),
+      }),
+    );
+
+    expect(html).toContain('Living Member Bees (2 · 1 resting)');
+    expect(html).toContain('bee-rest-1');
+    expect(html).toContain('Resting in hive');
+    expect(html).toContain('bee-night-2');
+    expect(html).toContain('Returning to hive (night)');
   });
 });
 

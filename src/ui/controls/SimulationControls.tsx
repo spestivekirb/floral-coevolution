@@ -100,12 +100,21 @@ export function SimulationControls({
       </div>
 
       <div className="fc-controls-group fc-controls-clock" aria-label="Simulation clock">
-        <span className="fc-clock-day">Day {clock.day}</span>
+        <span className="fc-clock-day" title="Lighting cycle day (sunrise to sunrise)">
+          Day {clock.day}
+        </span>
+        <span
+          className="fc-clock-bio-day"
+          title="Biological accounting day (midnight to midnight)"
+        >
+          Bio Day {clock.biologicalDay}
+        </span>
         <span className="fc-clock-time">
           {formatSeconds(clock.timeOfDay)} / {formatSeconds(dayDuration)}
         </span>
         <span className={`fc-phase-badge fc-phase-${clock.phase}`}>
           {PHASE_LABELS[clock.phase]}
+          {clock.isPostMidnightNight ? ' (Post-Midnight)' : ''}
         </span>
       </div>
 
