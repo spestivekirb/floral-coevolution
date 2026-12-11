@@ -7,6 +7,25 @@ import type {
 
 const FLOAT_EPSILON = 1e-9;
 
+/** Minimum allowed value for global maxFlowers / maxBees population caps. */
+export const MIN_POPULATION_CAP = 1;
+
+/** Maximum allowed value for global maxFlowers / maxBees population caps. */
+export const MAX_POPULATION_CAP = 2000;
+
+/** Default global population cap for both flowers and bees (DESIGN.md §9.1). */
+export const DEFAULT_POPULATION_CAP = 2000;
+
+/** Returns true iff `value` is a valid whole-number global population cap in [1, 2000]. */
+export function isValidPopulationCap(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_POPULATION_CAP &&
+    value <= MAX_POPULATION_CAP
+  );
+}
+
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === 'object') {
     Object.freeze(value);
@@ -33,9 +52,9 @@ export const DEFAULT_SIMULATION_CONFIG: SimulationConfig = deepFreeze({
   time: {
     fixedTimestep: 0.05,
     dayDuration: 120,
-    dawnDuration: 10,
-    daylightDuration: 70,
-    sunsetDuration: 10,
+    dawnDuration: 15,
+    daylightDuration: 60,
+    sunsetDuration: 15,
     nightDuration: 30,
     supportedSpeeds: [1, 2, 5, 10, 25, 50, 100],
   },
@@ -46,6 +65,8 @@ export const DEFAULT_SIMULATION_CONFIG: SimulationConfig = deepFreeze({
     initialBeesPerHive: 15,
     maxBeesPerHive: 50,
     maxDailyBirthsPerHive: 20,
+    maxFlowers: DEFAULT_POPULATION_CAP,
+    maxBees: DEFAULT_POPULATION_CAP,
   },
   genetics: {
     rgbMin: 0,
@@ -270,6 +291,16 @@ export function validateSimulationConfig(
   if (!isNonNegativeInteger(population.maxDailyBirthsPerHive)) {
     errors.push(
       'population.maxDailyBirthsPerHive must be a non-negative integer.',
+    );
+  }
+  if (!isValidPopulationCap(population.maxFlowers)) {
+    errors.push(
+      `population.maxFlowers must be an integer between ${MIN_POPULATION_CAP} and ${MAX_POPULATION_CAP}.`,
+    );
+  }
+  if (!isValidPopulationCap(population.maxBees)) {
+    errors.push(
+      `population.maxBees must be an integer between ${MIN_POPULATION_CAP} and ${MAX_POPULATION_CAP}.`,
     );
   }
 
@@ -607,10 +638,18 @@ export function deriveSimulationConfig(
         stepsPerDay;
 
   return {
-    initialFlowerPopulation:
+    initialFlowerPopulation: Math.min(
       population.initialFlowerPatches * population.flowersPerInitialPatch,
-    initialBeePopulation: population.hiveCount * population.initialBeesPerHive,
-    maxTotalBees: population.hiveCount * population.maxBeesPerHive,
+      population.maxFlowers,
+    ),
+    initialBeePopulation: Math.min(
+      population.hiveCount * population.initialBeesPerHive,
+      population.maxBees,
+    ),
+    maxTotalBees: Math.min(
+      population.hiveCount * population.maxBeesPerHive,
+      population.maxBees,
+    ),
     maxDailyBeeBirths: population.hiveCount * population.maxDailyBirthsPerHive,
     referenceFlowerWidth:
       environment.petalSizeToWidthFactor * environment.referencePetalSize,

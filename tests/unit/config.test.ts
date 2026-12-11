@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_POPULATION_CAP,
   DEFAULT_SIMULATION_CONFIG,
+  MAX_POPULATION_CAP,
+  MIN_POPULATION_CAP,
   createSimulationConfig,
   deriveSimulationConfig,
+  isValidPopulationCap,
   validateSimulationConfig,
 } from '../../src/shared/config.ts';
 
@@ -25,9 +29,9 @@ describe('DEFAULT_SIMULATION_CONFIG', () => {
 
     expect(time.fixedTimestep).toBe(0.05);
     expect(time.dayDuration).toBe(120);
-    expect(time.dawnDuration).toBe(10);
-    expect(time.daylightDuration).toBe(70);
-    expect(time.sunsetDuration).toBe(10);
+    expect(time.dawnDuration).toBe(15);
+    expect(time.daylightDuration).toBe(60);
+    expect(time.sunsetDuration).toBe(15);
     expect(time.nightDuration).toBe(30);
     expect(time.supportedSpeeds).toEqual([1, 2, 5, 10, 25, 50, 100]);
 
@@ -46,6 +50,11 @@ describe('DEFAULT_SIMULATION_CONFIG', () => {
     expect(population.initialBeesPerHive).toBe(15);
     expect(population.maxBeesPerHive).toBe(50);
     expect(population.maxDailyBirthsPerHive).toBe(20);
+    expect(population.maxFlowers).toBe(2000);
+    expect(population.maxBees).toBe(2000);
+    expect(MIN_POPULATION_CAP).toBe(1);
+    expect(MAX_POPULATION_CAP).toBe(2000);
+    expect(DEFAULT_POPULATION_CAP).toBe(2000);
 
     expect(lifespan.flowerLifespanDays).toBe(3);
     expect(lifespan.beeMaxLifespanDays).toBe(5);
@@ -187,6 +196,18 @@ describe('deriveSimulationConfig', () => {
     expect(derivedNoNight.darknessStartTime).toBe(120);
     expect(derivedNoNight.midnightTime).toBe(120);
     expect(derivedNoNight.midnightStepOfDay).toBe(0);
+
+    // Lower global population caps constrain derived initial populations and maxTotalBees
+    const capped = createSimulationConfig({
+      population: {
+        maxFlowers: 10,
+        maxBees: 20,
+      },
+    });
+    const derivedCapped = deriveSimulationConfig(capped);
+    expect(derivedCapped.initialFlowerPopulation).toBe(10);
+    expect(derivedCapped.initialBeePopulation).toBe(20);
+    expect(derivedCapped.maxTotalBees).toBe(20);
   });
 });
 
@@ -316,6 +337,34 @@ describe('createSimulationConfig and validateSimulationConfig', () => {
         lifespan: { beeMaxLifespanDays: Number.POSITIVE_INFINITY },
       }),
     ).toThrow();
+  });
+
+  it('validates global maxFlowers and maxBees caps across [1, 2000] integers', () => {
+    expect(isValidPopulationCap(1)).toBe(true);
+    expect(isValidPopulationCap(2000)).toBe(true);
+    expect(isValidPopulationCap(0)).toBe(false);
+    expect(isValidPopulationCap(-1)).toBe(false);
+    expect(isValidPopulationCap(2001)).toBe(false);
+    expect(isValidPopulationCap(10.5)).toBe(false);
+    expect(isValidPopulationCap(Number.NaN)).toBe(false);
+    expect(isValidPopulationCap(Number.POSITIVE_INFINITY)).toBe(false);
+    expect(isValidPopulationCap('100')).toBe(false);
+
+    // Caps below nominal initial counts are valid (DESIGN.md §9.1)
+    const lowCap = createSimulationConfig({
+      population: { maxFlowers: 1, maxBees: 1 },
+    });
+    expect(lowCap.population.maxFlowers).toBe(1);
+    expect(lowCap.population.maxBees).toBe(1);
+
+    for (const invalid of [0, -10, 2001, 12.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        createSimulationConfig({ population: { maxFlowers: invalid } }),
+      ).toThrow(/maxFlowers/);
+      expect(() =>
+        createSimulationConfig({ population: { maxBees: invalid } }),
+      ).toThrow(/maxBees/);
+    }
   });
 
   it('deep-freezes DEFAULT_SIMULATION_CONFIG against runtime mutation', () => {

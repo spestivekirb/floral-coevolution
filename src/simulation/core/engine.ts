@@ -2,6 +2,7 @@ import type {
   DeepPartial,
   EntityId,
   EntityRecord,
+  PopulationCaps,
   ReadonlyBee,
   ReadonlyFlower,
   ReadonlyHive,
@@ -46,6 +47,17 @@ export interface SimulationEngine {
 
   /** Returns the active, validated simulation configuration. */
   getConfig(): SimulationConfig;
+
+  /** Returns the active global flower and bee population caps. */
+  getPopulationCaps(): PopulationCaps;
+
+  /**
+   * Atomically validates and updates global flower and/or bee population caps
+   * at step boundaries (works while running or paused). Rejects invalid values
+   * without mutating active limits, preserves all living organisms, and persists
+   * across `reset()` calls that omit `options.config`.
+   */
+  setPopulationCaps(caps: Partial<PopulationCaps>): boolean;
 
   /** Retrieves a living bee, living flower, or hive by identifier, or null if absent. */
   getEntityById(id: EntityId): EntityRecord | null;

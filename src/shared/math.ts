@@ -159,6 +159,29 @@ export function getMidnightStepOfDay(
 }
 
 /**
+ * Returns elapsed simulated seconds since the previous biological midnight,
+ * in `[0, dayDuration)`, derived from the exact integer step offset between
+ * `stepOfDay` and `midnightStepOfDay`.
+ */
+export function getTimeSinceMidnight(
+  stepOfDay: number,
+  config: SimulationConfig = DEFAULT_SIMULATION_CONFIG,
+): number {
+  if (!Number.isSafeInteger(stepOfDay)) {
+    throw new Error(`Invalid stepOfDay: ${stepOfDay}. Must be an integer.`);
+  }
+  const stepsPerDay = Math.round(
+    config.time.dayDuration / config.time.fixedTimestep,
+  );
+  const normalizedStepOfDay =
+    ((stepOfDay % stepsPerDay) + stepsPerDay) % stepsPerDay;
+  const midnightStepOfDay = getMidnightStepOfDay(config);
+  const stepSinceMidnight =
+    (normalizedStepOfDay - midnightStepOfDay + stepsPerDay) % stepsPerDay;
+  return stepSinceMidnight * config.time.fixedTimestep;
+}
+
+/**
  * Returns remaining simulated seconds until darkness begins for a given
  * `timeOfDay`, or `0` once darkness has begun.
  */
@@ -245,6 +268,7 @@ export function computeSimulationClock(
   const phase = getDayPhase(timeOfDay, config);
 
   const midnightStepOfDay = getMidnightStepOfDay(config);
+  const timeSinceMidnight = getTimeSinceMidnight(stepOfDay, config);
   const completedBiologicalDays =
     midnightStepOfDay > 0
       ? stepCount >= midnightStepOfDay
@@ -264,6 +288,7 @@ export function computeSimulationClock(
     day: completedDays + 1,
     biologicalDay: completedBiologicalDays + 1,
     timeOfDay,
+    timeSinceMidnight,
     phase,
     isDark,
     isPostMidnightNight,

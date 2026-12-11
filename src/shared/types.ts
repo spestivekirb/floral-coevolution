@@ -142,8 +142,13 @@ export interface Bee {
   /** Deposited nectar retained by this bee toward reproduction attempts. */
   depositedNectarCredit: number;
   pollenMemory: PollenMemory | null;
-  /** Most recently visited flower ID, excluded from immediate re-selection. */
+  /** Most recently visited flower ID (retained for backward compatibility). */
   lastVisitedFlowerId: EntityId | null;
+  /**
+   * Internal set of unique flower IDs for which this bee has completed a visit
+   * during the current biological accounting day (cleared at midnight).
+   */
+  visitedFlowerIdsToday: Set<EntityId>;
   offspringCount: number;
 }
 
@@ -198,6 +203,11 @@ export interface SimulationClock {
   biologicalDay: number;
   /** Elapsed simulated seconds within the current lighting cycle, in [0, dayDuration). */
   timeOfDay: number;
+  /**
+   * Elapsed simulated seconds since the previous biological midnight, in [0, dayDuration),
+   * derived from the exact integer step offset from `midnightStepOfDay`.
+   */
+  timeSinceMidnight: number;
   /** Current lighting phase derived from timeOfDay. */
   phase: DayPhase;
   /** True during the darkness/night phase (`timeOfDay >= darknessStartTime`). */
@@ -235,7 +245,10 @@ export interface WorldState {
 }
 
 /** Deeply read-only entity views exposed outside the simulation engine. */
-export type ReadonlyBee = DeepReadonly<Bee>;
+export type ReadonlyBee = Omit<DeepReadonly<Bee>, 'visitedFlowerIdsToday'> & {
+  /** Read-only, insertion-ordered flower IDs completed by this bee today. */
+  readonly visitedFlowerIdsToday: readonly EntityId[];
+};
 export type ReadonlyFlower = DeepReadonly<Flower>;
 export type ReadonlyHive = DeepReadonly<Hive>;
 export type ReadonlySimulationClock = DeepReadonly<SimulationClock>;
@@ -362,6 +375,26 @@ export interface TimeConfig {
   readonly supportedSpeeds: readonly SimulationSpeed[];
 }
 
+/** Independent global living population caps for flowers and bees. */
+export interface PopulationCaps {
+  readonly maxFlowers: number;
+  readonly maxBees: number;
+}
+
+/** Distinct admission outcome when queuing a flower birth for Stage 7. */
+export type FlowerBirthQueueOutcome =
+  | 'queued'
+  | 'population_cap'
+  | 'invalid_position';
+
+/** Distinct admission outcome when queuing a bee birth for Stage 7. */
+export type BeeBirthQueueOutcome =
+  | 'queued'
+  | 'missing_hive'
+  | 'hive_population_limit'
+  | 'hive_daily_birth_limit'
+  | 'global_population_cap';
+
 export interface PopulationConfig {
   readonly initialFlowerPatches: number;
   readonly flowersPerInitialPatch: number;
@@ -369,6 +402,8 @@ export interface PopulationConfig {
   readonly initialBeesPerHive: number;
   readonly maxBeesPerHive: number;
   readonly maxDailyBirthsPerHive: number;
+  readonly maxFlowers: number;
+  readonly maxBees: number;
 }
 
 export interface FlowerGeneticsConfig {

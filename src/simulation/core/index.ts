@@ -63,6 +63,11 @@ export function createSimulationEngine(
 }
 
 export type {
+  BeeBirthQueueOutcome,
+  FlowerBirthQueueOutcome,
+  PopulationCaps,
+} from '../../shared/types.ts';
+export type {
   AnalyticsProvider,
   BeeDeathReason,
   EcologyStepDelegate,

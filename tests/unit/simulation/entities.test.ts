@@ -118,6 +118,8 @@ describe('entity ID generation and factories', () => {
     expect(initialBee.depositedNectarCredit).toBe(0);
     expect(initialBee.pollenMemory).toBeNull();
     expect(initialBee.lastVisitedFlowerId).toBeNull();
+    expect(initialBee.visitedFlowerIdsToday).toBeInstanceOf(Set);
+    expect(initialBee.visitedFlowerIdsToday.size).toBe(0);
     expect(initialBee.targetFlowerId).toBeNull();
     expect(initialBee.exploreTarget).toBeNull();
     expect(initialBee.handlingRemaining).toBe(0);
@@ -132,6 +134,22 @@ describe('entity ID generation and factories', () => {
     });
     expect(newbornBee.exemptFromDailySurvival).toBe(true);
     expect(newbornBee.state).toBe('searching');
+    expect(newbornBee.visitedFlowerIdsToday.size).toBe(0);
+
+    const seededHistory = ['flower-10', 'flower-2'];
+    const beeWithHistory = createBee({
+      id: 'bee-6',
+      hiveId: 'hive-1',
+      genome: founderGenome,
+      position: hive.position,
+      visitedFlowerIdsToday: seededHistory,
+    });
+    expect(Array.from(beeWithHistory.visitedFlowerIdsToday)).toEqual([
+      'flower-10',
+      'flower-2',
+    ]);
+    seededHistory.push('flower-99');
+    expect(beeWithHistory.visitedFlowerIdsToday.has('flower-99')).toBe(false);
 
     const nocturnalNewborn = createBee({
       id: 'bee-5',

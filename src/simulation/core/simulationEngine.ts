@@ -10,6 +10,7 @@ import {
   createSimulationConfig,
   DEFAULT_SIMULATION_CONFIG,
   deriveSimulationConfig,
+  isValidPopulationCap,
 } from '../../shared/config.ts';
 import {
   clamp,
@@ -19,6 +20,7 @@ import {
 } from '../../shared/math.ts';
 import type {
   Bee,
+  BeeBirthQueueOutcome,
   BeeGenome,
   DailyEventCounters,
   DeepReadonly,
@@ -26,9 +28,11 @@ import type {
   EntityId,
   EntityRecord,
   Flower,
+  FlowerBirthQueueOutcome,
   FlowerGenome,
   Hive,
   PollenMemory,
+  PopulationCaps,
   ReadonlyBee,
   ReadonlyDailyEventCounters,
   ReadonlyFlower,
@@ -162,6 +166,7 @@ function freezeBee(bee: Bee): ReadonlyBee {
     depositedNectarCredit: bee.depositedNectarCredit,
     pollenMemory: freezePollenMemory(bee.pollenMemory),
     lastVisitedFlowerId: bee.lastVisitedFlowerId,
+    visitedFlowerIdsToday: Object.freeze(Array.from(bee.visitedFlowerIdsToday)),
     offspringCount: bee.offspringCount,
   });
 }
@@ -198,6 +203,7 @@ function freezeClock(clock: SimulationClock): ReadonlySimulationClock {
     day: clock.day,
     biologicalDay: clock.biologicalDay,
     timeOfDay: clock.timeOfDay,
+    timeSinceMidnight: clock.timeSinceMidnight,
     phase: clock.phase,
     isDark: clock.isDark,
     isPostMidnightNight: clock.isPostMidnightNight,
@@ -465,6 +471,8 @@ export class FloralSimulationEngine implements SimulationEngine {
   private readonly statisticsHistory: StatisticsSnapshot[] = [];
   private cachedSnapshot: SimulationSnapshot | null = null;
   private stepContext!: SimulationStepContext;
+  private isStepping = false;
+  private queuedPopulationCaps: Partial<PopulationCaps> | null = null;
 
   constructor(
     deps: SimulationEngineDependencies = {},
@@ -495,46 +503,58 @@ export class FloralSimulationEngine implements SimulationEngine {
   }
 
   step(): void {
-    // Stage 1: Advance simulation clock and living organism ages.
-    const nextStepCount = this.world.clock.stepCount + 1;
-    this.world.clock = computeSimulationClock(nextStepCount, this.config);
-    const elapsedTime = this.world.clock.elapsedTime;
+    this.isStepping = true;
+    try {
+      // Stage 1: Advance simulation clock and living organism ages.
+      const nextStepCount = this.world.clock.stepCount + 1;
+      this.world.clock = computeSimulationClock(nextStepCount, this.config);
+      const elapsedTime = this.world.clock.elapsedTime;
 
-    for (const flower of this.world.flowers.values()) {
-      flower.age = elapsedTime - flower.birthTime;
+      for (const flower of this.world.flowers.values()) {
+        flower.age = elapsedTime - flower.birthTime;
+      }
+      for (const bee of this.world.bees.values()) {
+        bee.age = elapsedTime - bee.birthTime;
+      }
+
+      this.clearPendingQueues();
+
+      // Stage 2: Process expired lifespans (independent of daily boundaries).
+      this.ecology.processExpiredLifespans(this.stepContext);
+
+      // Stage 3: Process biological midnight boundary or lighting sunrise boundary.
+      const { stepCount, stepOfDay } = this.world.clock;
+      const midnightStepOfDay = this.derivedConfig.midnightStepOfDay;
+
+      if (stepCount > 0 && stepOfDay === midnightStepOfDay) {
+        const completedBiologicalDay = this.world.clock.biologicalDay - 1;
+        this.ecology.processDailyBoundary(this.stepContext, () => {
+          this.recordStatisticsSnapshot(completedBiologicalDay);
+        });
+      }
+
+      if (stepCount > 0 && stepOfDay === 0 && midnightStepOfDay !== 0) {
+        this.ecology.processSunrise(this.stepContext);
+      }
+
+      // Stages 4–6: Update bee FSM, movement, flower visits, and hive deposits.
+      this.ecology.updateBeesAndInteractions(this.stepContext);
+
+      // Stage 7: Apply pending flower and bee births (participate starting next step).
+      this.applyPendingBirths();
+    } finally {
+      this.isStepping = false;
+      if (this.queuedPopulationCaps !== null) {
+        const queued = this.queuedPopulationCaps;
+        this.queuedPopulationCaps = null;
+        this.applyPopulationCaps(
+          queued.maxFlowers ?? this.config.population.maxFlowers,
+          queued.maxBees ?? this.config.population.maxBees,
+        );
+      }
+      // Stage 8: Refresh externally visible read-only snapshot state.
+      this.cachedSnapshot = null;
     }
-    for (const bee of this.world.bees.values()) {
-      bee.age = elapsedTime - bee.birthTime;
-    }
-
-    this.clearPendingQueues();
-
-    // Stage 2: Process expired lifespans (independent of daily boundaries).
-    this.ecology.processExpiredLifespans(this.stepContext);
-
-    // Stage 3: Process biological midnight boundary or lighting sunrise boundary.
-    const { stepCount, stepOfDay } = this.world.clock;
-    const midnightStepOfDay = this.derivedConfig.midnightStepOfDay;
-
-    if (stepCount > 0 && stepOfDay === midnightStepOfDay) {
-      const completedBiologicalDay = this.world.clock.biologicalDay - 1;
-      this.ecology.processDailyBoundary(this.stepContext, () => {
-        this.recordStatisticsSnapshot(completedBiologicalDay);
-      });
-    }
-
-    if (stepCount > 0 && stepOfDay === 0 && midnightStepOfDay !== 0) {
-      this.ecology.processSunrise(this.stepContext);
-    }
-
-    // Stages 4–6: Update bee FSM, movement, flower visits, and hive deposits.
-    this.ecology.updateBeesAndInteractions(this.stepContext);
-
-    // Stage 7: Apply pending flower and bee births (participate starting next step).
-    this.applyPendingBirths();
-
-    // Stage 8: Refresh externally visible read-only snapshot state.
-    this.cachedSnapshot = null;
   }
 
   stepMany(steps: number): void {
@@ -584,6 +604,47 @@ export class FloralSimulationEngine implements SimulationEngine {
 
   getConfig(): SimulationConfig {
     return this.frozenConfig as SimulationConfig;
+  }
+
+  getPopulationCaps(): PopulationCaps {
+    return Object.freeze({
+      maxFlowers: this.config.population.maxFlowers,
+      maxBees: this.config.population.maxBees,
+    });
+  }
+
+  setPopulationCaps(caps: Partial<PopulationCaps>): boolean {
+    if (caps === null || typeof caps !== 'object') {
+      return false;
+    }
+
+    const hasMaxFlowers = caps.maxFlowers !== undefined;
+    const hasMaxBees = caps.maxBees !== undefined;
+    if (!hasMaxFlowers && !hasMaxBees) {
+      return false;
+    }
+
+    if (hasMaxFlowers && !isValidPopulationCap(caps.maxFlowers)) {
+      return false;
+    }
+    if (hasMaxBees && !isValidPopulationCap(caps.maxBees)) {
+      return false;
+    }
+
+    if (this.isStepping) {
+      this.queuedPopulationCaps = {
+        ...this.queuedPopulationCaps,
+        ...(hasMaxFlowers ? { maxFlowers: caps.maxFlowers } : {}),
+        ...(hasMaxBees ? { maxBees: caps.maxBees } : {}),
+      };
+      return true;
+    }
+
+    this.applyPopulationCaps(
+      caps.maxFlowers ?? this.config.population.maxFlowers,
+      caps.maxBees ?? this.config.population.maxBees,
+    );
+    return true;
   }
 
   getEntityById(id: EntityId): EntityRecord | null {
@@ -659,6 +720,7 @@ export class FloralSimulationEngine implements SimulationEngine {
     );
 
     this.clearPendingQueues();
+    this.queuedPopulationCaps = null;
     this.statisticsHistory.length = 0;
     this.cachedSnapshot = null;
     this.stepContext = this.createStepContext();
@@ -720,6 +782,34 @@ export class FloralSimulationEngine implements SimulationEngine {
 
     // Capture initial Day 0 statistics snapshot when analytics is supplied.
     this.recordStatisticsSnapshot(0);
+  }
+
+  private applyPopulationCaps(maxFlowers: number, maxBees: number): void {
+    if (
+      this.config.population.maxFlowers === maxFlowers &&
+      this.config.population.maxBees === maxBees
+    ) {
+      return;
+    }
+
+    const nextConfig: SimulationConfig = {
+      ...this.config,
+      population: {
+        ...this.config.population,
+        maxFlowers,
+        maxBees,
+      },
+    };
+
+    this.config = nextConfig;
+    this.frozenConfig = cloneAndFreezeConfig(nextConfig);
+    this.derivedConfig = deriveSimulationConfig(nextConfig);
+    this.world = {
+      ...this.world,
+      config: nextConfig,
+    };
+    this.stepContext = this.createStepContext();
+    this.cachedSnapshot = null;
   }
 
   private clearPendingQueues(): void {
@@ -799,7 +889,47 @@ export class FloralSimulationEngine implements SimulationEngine {
         return committed + (this.pendingBeeBirthCountsByHive.get(hiveId) ?? 0);
       },
 
-      queueFlowerBirth: (genome: FlowerGenome, position: Vec2): boolean => {
+      getEffectiveFlowerPopulation: (): number => {
+        return this.world.flowers.size + this.pendingFlowerBirths.length;
+      },
+
+      getEffectiveBeePopulation: (): number => {
+        return this.world.bees.size + this.pendingBeeBirths.length;
+      },
+
+      canAdmitFlowerBirth: (): boolean => {
+        return (
+          this.world.flowers.size + this.pendingFlowerBirths.length <
+          this.config.population.maxFlowers
+        );
+      },
+
+      canAdmitBeeBirth: (hiveId: EntityId): boolean => {
+        const hive = this.world.hives.get(hiveId);
+        if (!hive) {
+          return false;
+        }
+        const pendingForHive = this.pendingBeeBirthCountsByHive.get(hiveId) ?? 0;
+        return (
+          this.getLivingHivePopulation(hiveId) + pendingForHive <
+            this.config.population.maxBeesPerHive &&
+          hive.dailyBirths + pendingForHive <
+            this.config.population.maxDailyBirthsPerHive &&
+          this.world.bees.size + this.pendingBeeBirths.length <
+            this.config.population.maxBees
+        );
+      },
+
+      queueFlowerBirth: (
+        genome: FlowerGenome,
+        position: Vec2,
+      ): FlowerBirthQueueOutcome => {
+        if (
+          this.world.flowers.size + this.pendingFlowerBirths.length >=
+          this.config.population.maxFlowers
+        ) {
+          return 'population_cap';
+        }
         const checkRadius =
           getFlowerRadius(genome.petalSize, this.config) +
           maxFlowerRadius +
@@ -818,30 +948,39 @@ export class FloralSimulationEngine implements SimulationEngine {
             this.config,
           )
         ) {
-          return false;
+          return 'invalid_position';
         }
         this.pendingFlowerBirths.push({
           genome: cloneFlowerGenome(genome),
           position: cloneVec2(position),
         });
-        return true;
+        return 'queued';
       },
 
-      queueBeeBirth: (hiveId: EntityId, genome: BeeGenome): boolean => {
+      queueBeeBirth: (
+        hiveId: EntityId,
+        genome: BeeGenome,
+      ): BeeBirthQueueOutcome => {
         const hive = this.world.hives.get(hiveId);
         if (!hive) {
-          return false;
+          return 'missing_hive';
         }
         const pendingForHive = this.pendingBeeBirthCountsByHive.get(hiveId) ?? 0;
         const effectivePop =
           this.getLivingHivePopulation(hiveId) + pendingForHive;
         const effectiveDailyBirths = hive.dailyBirths + pendingForHive;
 
+        if (effectivePop >= this.config.population.maxBeesPerHive) {
+          return 'hive_population_limit';
+        }
+        if (effectiveDailyBirths >= this.config.population.maxDailyBirthsPerHive) {
+          return 'hive_daily_birth_limit';
+        }
         if (
-          effectivePop >= this.config.population.maxBeesPerHive ||
-          effectiveDailyBirths >= this.config.population.maxDailyBirthsPerHive
+          this.world.bees.size + this.pendingBeeBirths.length >=
+          this.config.population.maxBees
         ) {
-          return false;
+          return 'global_population_cap';
         }
 
         this.pendingBeeBirths.push({
@@ -849,7 +988,7 @@ export class FloralSimulationEngine implements SimulationEngine {
           genome: cloneBeeGenome(genome),
         });
         this.pendingBeeBirthCountsByHive.set(hiveId, pendingForHive + 1);
-        return true;
+        return 'queued';
       },
 
       removeFlowerNow: (flowerId: EntityId): void => {
@@ -890,8 +1029,11 @@ export class FloralSimulationEngine implements SimulationEngine {
   }
 
   private initializeHivesAndBees(): void {
-    const { hiveCount, initialBeesPerHive } = this.config.population;
+    const { hiveCount, initialBeesPerHive, maxBees } = this.config.population;
     const positions = this.generateInitialHivePositions(hiveCount);
+    const totalInitialBees = Math.min(hiveCount * initialBeesPerHive, maxBees);
+    const baseBeesPerHive = Math.floor(totalInitialBees / hiveCount);
+    const extraBeeHives = totalInitialBees % hiveCount;
 
     for (let i = 0; i < hiveCount; i += 1) {
       const position = positions[i] as Vec2;
@@ -908,7 +1050,8 @@ export class FloralSimulationEngine implements SimulationEngine {
       });
       this.world.hives.set(hiveId, hive);
 
-      for (let b = 0; b < initialBeesPerHive; b += 1) {
+      const beesForHive = baseBeesPerHive + (i < extraBeeHives ? 1 : 0);
+      for (let b = 0; b < beesForHive; b += 1) {
         const workerGenome = this.genetics.generateInitialWorkerGenome(
           hive.founderGenome,
           this.rng,
@@ -1038,7 +1181,7 @@ export class FloralSimulationEngine implements SimulationEngine {
    * (DESIGN.md §5.1).
    */
   private initializeFlowerPatches(): void {
-    const { initialFlowerPatches, flowersPerInitialPatch } =
+    const { initialFlowerPatches, flowersPerInitialPatch, maxFlowers } =
       this.config.population;
     const { fieldWidth, fieldLength } = this.config.environment;
 
@@ -1053,6 +1196,12 @@ export class FloralSimulationEngine implements SimulationEngine {
     const hives = Array.from(this.world.hives.values());
 
     for (let patchIdx = 0; patchIdx < initialFlowerPatches; patchIdx += 1) {
+      const remainingFlowerCapacity = maxFlowers - this.world.flowers.size;
+      if (remainingFlowerCapacity <= 0) {
+        break;
+      }
+      const patchSize = Math.min(flowersPerInitialPatch, remainingFlowerCapacity);
+
       const patchGenome = this.genetics.generateFlowerGenome(
         this.rng,
         this.config,
@@ -1093,7 +1242,7 @@ export class FloralSimulationEngine implements SimulationEngine {
         ];
         let allPlaced = true;
 
-        for (let k = 1; k < flowersPerInitialPatch; k += 1) {
+        for (let k = 1; k < patchSize; k += 1) {
           let nextPos = findFlowerOffspringPosition(
             anchor,
             patchGenome.petalSize,
@@ -1155,6 +1304,9 @@ export class FloralSimulationEngine implements SimulationEngine {
     const birthTime = this.world.clock.elapsedTime;
 
     for (const pending of this.pendingFlowerBirths) {
+      if (this.world.flowers.size >= this.config.population.maxFlowers) {
+        break;
+      }
       const flowerId = allocateEntityId(this.world, 'flower');
       const flower = createFlower({
         id: flowerId,
@@ -1169,6 +1321,9 @@ export class FloralSimulationEngine implements SimulationEngine {
     }
 
     for (const pending of this.pendingBeeBirths) {
+      if (this.world.bees.size >= this.config.population.maxBees) {
+        break;
+      }
       const hive = this.world.hives.get(pending.hiveId);
       if (!hive) {
         continue;
