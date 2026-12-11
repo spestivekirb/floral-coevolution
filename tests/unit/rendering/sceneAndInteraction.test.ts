@@ -18,13 +18,16 @@ import type {
   SimulationSnapshot,
 } from '../../../src/shared/types.ts';
 import {
+  DEFAULT_BEE_PICK_TOLERANCE_PX,
   EntityPicker,
   findEntitySelectionFromObject,
+  findNearestBeeWithinTolerance,
   getBeeYawFromHeading,
   isObjectVisible,
   isPointerClick,
   pickEntityFromIntersections,
   SceneSynchronizer,
+  type BeeHoverFallbackState,
 } from '../../../src/rendering/index.ts';
 
 function createBee(
@@ -790,6 +793,265 @@ describe('V2 Selection Indicators (V2-CAM-07 to V2-CAM-09)', () => {
     expect(syncer.radiusIndicator.mesh.visible).toBe(false);
     expect(syncer.assignedHiveHighlight.mesh.visible).toBe(false);
 
+    syncer.dispose();
+  });
+});
+
+describe('V2 Bee Near-Miss Picking & Hover Magnifier Cue (V2-CAM-10, V2-CAM-11)', () => {
+  function createMockPickerElement(width = 800, height = 600) {
+    const listeners = new Map<string, Set<(event: PointerEvent) => void>>();
+    const element = {
+      addEventListener: vi.fn(
+        (type: string, cb: (event: PointerEvent) => void) => {
+          const set = listeners.get(type) ?? new Set();
+          set.add(cb);
+          listeners.set(type, set);
+        },
+      ),
+      removeEventListener: vi.fn(
+        (type: string, cb: (event: PointerEvent) => void) => {
+          listeners.get(type)?.delete(cb);
+        },
+      ),
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        width,
+        height,
+      }),
+    } as unknown as HTMLElement;
+
+    const emit = (type: string, props: Partial<PointerEvent> = {}) => {
+      const event = {
+        button: 0,
+        buttons: 0,
+        clientX: 0,
+        clientY: 0,
+        ...props,
+      } as PointerEvent;
+      for (const cb of listeners.get(type) ?? []) {
+        cb(event);
+      }
+    };
+
+    return { element, listeners, emit };
+  }
+
+  function projectToViewport(
+    obj: THREE.Object3D,
+    camera: THREE.Camera,
+    width: number,
+    height: number,
+  ): { x: number; y: number } {
+    camera.updateMatrixWorld(true);
+    obj.updateWorldMatrix(true, false);
+    const v = new THREE.Vector3().setFromMatrixPosition(obj.matrixWorld).project(camera);
+    return {
+      x: ((v.x + 1) * 0.5) * width,
+      y: ((1 - v.y) * 0.5) * height,
+    };
+  }
+
+  it('V2-CAM-10: near-miss within 16 CSS px selects visible bee and previews on hover; outside 16 px misses and skips hover raycast', () => {
+    expect(DEFAULT_BEE_PICK_TOLERANCE_PX).toBe(16);
+
+    const syncer = new SceneSynchronizer(DEFAULT_SIMULATION_CONFIG);
+    syncer.sync(
+      createSnapshot({
+        bees: [createBee('bee-near', 50, 50, 0, 'searching')],
+      }),
+    );
+
+    const beeObj = syncer.getEntityObject({ kind: 'bee', id: 'bee-near' })!;
+    const camera = new THREE.PerspectiveCamera(45, 800 / 600, 0.1, 300);
+    camera.position.set(50, 35, 85);
+    camera.lookAt(50, 1.5, 50);
+    camera.updateMatrixWorld(true);
+
+    const beeScreen = projectToViewport(beeObj, camera, 800, 600);
+    const { element, listeners, emit } = createMockPickerElement(800, 600);
+
+    const onSelect = vi.fn();
+    const hoverEvents: Array<BeeHoverFallbackState | null> = [];
+    const getPickableSpy = vi.fn(() => syncer.getPickableObjects());
+
+    const picker = new EntityPicker({
+      domElement: element,
+      camera,
+      getPickableObjects: getPickableSpy,
+      getBeeObjects: () => syncer.getBeeObjects(),
+      onSelectEntity: onSelect,
+      onHoverBeeFallback: (state) => hoverEvents.push(state),
+    });
+
+    // Hover 30 px away (outside 16 px) -> no hover cue and full-scene raycast skipped
+    emit('pointermove', { clientX: beeScreen.x + 30, clientY: beeScreen.y });
+    expect(picker.getHoverFallbackState()).toBeNull();
+    expect(getPickableSpy).not.toHaveBeenCalled();
+
+    // Click 30 px away -> selects null
+    emit('pointerdown', { clientX: beeScreen.x + 30, clientY: beeScreen.y });
+    emit('pointerup', { clientX: beeScreen.x + 30, clientY: beeScreen.y });
+    expect(onSelect).toHaveBeenLastCalledWith(null);
+
+    // Hover 12 px away (near-miss within 16 CSS px) -> shows hover magnifier cue
+    emit('pointermove', { clientX: beeScreen.x + 12, clientY: beeScreen.y });
+    const hoverState = picker.getHoverFallbackState();
+    expect(hoverState).not.toBeNull();
+    expect(hoverState?.selection).toEqual({ kind: 'bee', id: 'bee-near' });
+    expect(hoverState?.distancePx).toBeCloseTo(12, 3);
+    expect(hoverEvents.at(-1)?.selection).toEqual({ kind: 'bee', id: 'bee-near' });
+
+    // Click 12 px away -> selects bee-near via fallback
+    emit('pointerdown', { clientX: beeScreen.x + 12, clientY: beeScreen.y });
+    emit('pointerup', { clientX: beeScreen.x + 12, clientY: beeScreen.y });
+    expect(onSelect).toHaveBeenLastCalledWith({ kind: 'bee', id: 'bee-near' });
+
+    // Dispose removes all pointer listeners and clears hover cue
+    picker.dispose();
+    expect(picker.getHoverFallbackState()).toBeNull();
+    expect(listeners.get('pointerdown')?.size ?? 0).toBe(0);
+    expect(listeners.get('pointerup')?.size ?? 0).toBe(0);
+    expect(listeners.get('pointermove')?.size ?? 0).toBe(0);
+    expect(listeners.get('pointerleave')?.size ?? 0).toBe(0);
+    expect(listeners.get('pointercancel')?.size ?? 0).toBe(0);
+
+    syncer.dispose();
+  });
+
+  it('V2-CAM-11: direct hits keep priority, nearest/depth tie-break wins, hidden/offscreen bees are ignored, and drag/exit/movement clear stale hover cues', () => {
+    const syncer = new SceneSynchronizer(DEFAULT_SIMULATION_CONFIG);
+    syncer.sync(
+      createSnapshot({
+        hives: [createHive('hive-direct', 50, 50)],
+        bees: [
+          // Resting bee directly at hive -> hidden, ineligible
+          createBee('bee-hidden', 50, 50, 0, 'resting_in_hive'),
+          // Visible bee near the hive (within 16 px of hive centre)
+          createBee('bee-near-hive', 50.8, 50, 0, 'searching'),
+          // Two bees along the same camera ray (exact screen-space tie -> nearer depth wins)
+          createBee('bee-front', 30, 55, 0, 'searching'),
+          createBee('bee-back', 30, 45, 0, 'searching'),
+          // Offscreen bee behind camera
+          createBee('bee-behind', 50, 95, 0, 'searching'),
+        ],
+      }),
+    );
+
+    const camera = new THREE.PerspectiveCamera(45, 800 / 600, 0.1, 300);
+    camera.position.set(50, 35, 85);
+    camera.lookAt(50, 1.5, 50);
+    camera.updateMatrixWorld(true);
+
+    const hiveObj = syncer.getEntityObject({ kind: 'hive', id: 'hive-direct' })!;
+    const hiveCenter = new THREE.Box3()
+      .setFromObject(hiveObj)
+      .getCenter(new THREE.Vector3());
+    const hiveNdc = hiveCenter.clone().project(camera);
+    const hiveScreenX = ((hiveNdc.x + 1) * 0.5) * 800;
+    const hiveScreenY = ((1 - hiveNdc.y) * 0.5) * 600;
+
+    const { element, emit } = createMockPickerElement(800, 600);
+    const onSelect = vi.fn();
+    const picker = new EntityPicker({
+      domElement: element,
+      camera,
+      getPickableObjects: () => syncer.getPickableObjects(),
+      getBeeObjects: () => syncer.getBeeObjects(),
+      onSelectEntity: onSelect,
+    });
+
+    // 1. Direct hive hit keeps priority over nearby bee AND suppresses near-miss hover cue
+    emit('pointermove', { clientX: hiveScreenX, clientY: hiveScreenY });
+    expect(picker.getHoverFallbackState()).toBeNull();
+    emit('pointerdown', { clientX: hiveScreenX, clientY: hiveScreenY });
+    emit('pointerup', { clientX: hiveScreenX, clientY: hiveScreenY });
+    expect(onSelect).toHaveBeenLastCalledWith({ kind: 'hive', id: 'hive-direct' });
+
+    // 2. Depth tie-break: place two visible bees at identical screen coordinates with different depths
+    const beeFront = syncer.getEntityObject({ kind: 'bee', id: 'bee-front' })!;
+    const beeBack = syncer.getEntityObject({ kind: 'bee', id: 'bee-back' })!;
+    const orthoCam = new THREE.OrthographicCamera(-50, 50, 50, -50, 0.1, 200);
+    orthoCam.position.set(30, 50, 50);
+    orthoCam.lookAt(30, 0, 50);
+    orthoCam.updateMatrixWorld(true);
+    beeFront.position.set(30, 10, 50);
+    beeBack.position.set(30, 2, 50);
+    beeFront.updateMatrixWorld(true);
+    beeBack.updateMatrixWorld(true);
+
+    const tieWinner = findNearestBeeWithinTolerance(
+      405,
+      300,
+      800,
+      600,
+      orthoCam,
+      [beeBack, beeFront],
+      16,
+    );
+    expect(tieWinner?.selection).toEqual({ kind: 'bee', id: 'bee-front' });
+
+    // 3. Hidden resting bee & behind-camera bee are ineligible
+    const hiddenBee = syncer.getEntityObject({ kind: 'bee', id: 'bee-hidden' })!;
+    const behindBee = syncer.getEntityObject({ kind: 'bee', id: 'bee-behind' })!;
+    const hiddenScreen = projectToViewport(hiddenBee, camera, 800, 600);
+    expect(
+      findNearestBeeWithinTolerance(
+        hiddenScreen.x,
+        hiddenScreen.y,
+        800,
+        600,
+        camera,
+        [hiddenBee, behindBee],
+        16,
+      ),
+    ).toBeNull();
+
+    // 4. Hover near bee-near-hive, then drag -> drag clears hover cue and does NOT select
+    const nearBeeObj = syncer.getEntityObject({ kind: 'bee', id: 'bee-near-hive' })!;
+    nearBeeObj.position.set(60, 2, 50);
+    nearBeeObj.updateMatrixWorld(true);
+    const nearBeeScreen = projectToViewport(nearBeeObj, camera, 800, 600);
+
+    emit('pointermove', { clientX: nearBeeScreen.x + 11, clientY: nearBeeScreen.y });
+    expect(picker.getHoverFallbackState()?.selection).toEqual({
+      kind: 'bee',
+      id: 'bee-near-hive',
+    });
+
+    onSelect.mockClear();
+    emit('pointerdown', { clientX: nearBeeScreen.x + 11, clientY: nearBeeScreen.y });
+    expect(picker.getHoverFallbackState()).toBeNull();
+    emit('pointermove', { clientX: nearBeeScreen.x + 40, clientY: nearBeeScreen.y, buttons: 1 });
+    emit('pointerup', { clientX: nearBeeScreen.x + 40, clientY: nearBeeScreen.y });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // 5. Re-evaluation after bee moves away: refreshHover clears stale cue, and click re-evaluates fresh
+    emit('pointermove', { clientX: nearBeeScreen.x + 11, clientY: nearBeeScreen.y });
+    expect(picker.getHoverFallbackState()?.selection).toEqual({
+      kind: 'bee',
+      id: 'bee-near-hive',
+    });
+    nearBeeObj.position.set(10, 2, 10);
+    nearBeeObj.updateMatrixWorld(true);
+    picker.refreshHover();
+    expect(picker.getHoverFallbackState()).toBeNull();
+
+    emit('pointerdown', { clientX: nearBeeScreen.x + 11, clientY: nearBeeScreen.y });
+    emit('pointerup', { clientX: nearBeeScreen.x + 11, clientY: nearBeeScreen.y });
+    expect(onSelect).toHaveBeenLastCalledWith(null);
+
+    // 6. Pointer leave clears hover cue
+    const movedScreen = projectToViewport(nearBeeObj, camera, 800, 600);
+    emit('pointermove', { clientX: movedScreen.x + 10, clientY: movedScreen.y });
+    expect(picker.getHoverFallbackState()?.selection).toEqual({
+      kind: 'bee',
+      id: 'bee-near-hive',
+    });
+    emit('pointerleave');
+    expect(picker.getHoverFallbackState()).toBeNull();
+
+    picker.dispose();
     syncer.dispose();
   });
 });

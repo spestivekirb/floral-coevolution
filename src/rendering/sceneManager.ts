@@ -211,6 +211,13 @@ export class SceneSynchronizer {
     return [this.beesGroup, this.flowersGroup, this.hivesGroup];
   }
 
+  /**
+   * Returns the live bee object groups for viewport-space near-miss bee picking.
+   */
+  getBeeObjects(): readonly THREE.Object3D[] {
+    return this.beesGroup.children;
+  }
+
   getEntityObject(selection: EntitySelection): THREE.Group | undefined {
     switch (selection.kind) {
       case 'bee':
