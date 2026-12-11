@@ -402,4 +402,142 @@ describe('V2 §20.4 — Global Spawn Caps', () => {
     expect(diff).toBeNull();
     expect(run1x.getPopulationCaps()).toEqual({ maxFlowers: 40, maxBees: 80 });
   });
+
+  it('TEST_PLAN §20.4: lowering flower cap from 100 living to 80 keeps all 100, blocks at 100 and 80, permits one birth at 79 back to 80, and blocks again at 80 (plus equivalent bee cap lowering)', () => {
+    const red = { r: 230, g: 40, b: 40 };
+    const beeG = makeBeeGenome({
+      preferredColor: red,
+      colorSelectivity: 0,
+      proboscisLength: 5,
+      bodyWidth: 5,
+      flightSpeed: 5,
+      detectionRadius: 5,
+    });
+    // Small petalSize=2 (2 + 6 + 6 + 2*3 = 20) -> radius 0.4, easy spacing on 8-unit grid
+    const flwG = makeFlowerGenome({
+      color: red,
+      petalSize: 2,
+      corollaDepth: 6,
+      corollaWidth: 6,
+      nectarProduction: 3,
+      reproductiveInvestment: 0.9,
+    });
+
+    const engine = createRealEngine({
+      seed: 'v2-cap-100-80-79-80',
+      createRng: () => createConstantRng(0.05),
+      setupWorld: (_w, h) => {
+        const hiveId = h.nextId('hive');
+        h.addHive(h.createHive({ id: hiveId, position: { x: 96, z: 96 }, founderGenome: beeG }));
+
+        const persistentFlowerIds: string[] = [];
+        for (let i = 0; i < 100; i += 1) {
+          const col = i % 10;
+          const row = Math.floor(i / 10);
+          const pos = { x: 8 + col * 8, z: 8 + row * 8 };
+          // 0..78 stay alive; 79 expires on step 3 (80->79); 80..99 expire on step 2 (100->80)
+          const birthTime = i >= 80 ? -359.9 : i === 79 ? -359.85 : 0;
+          const flwId = h.nextId('flower');
+          h.addFlower(h.createFlower({ id: flwId, genome: flwG, position: pos, birthTime }));
+          if (i < 4) {
+            persistentFlowerIds.push(flwId);
+          }
+        }
+
+        // 4 bees finish pollinating on steps 1, 2, 3, and 4 respectively
+        for (let b = 0; b < 4; b += 1) {
+          const targetId = persistentFlowerIds[b]!;
+          const pos = { x: 8 + b * 8, z: 8 };
+          const bee = h.createBee({ id: h.nextId('bee'), hiveId, genome: beeG, position: pos });
+          bee.pollenMemory = { flowerId: `donor-${b}`, flowerGenome: flwG, hasPollen: true };
+          bee.state = 'handling_flower';
+          bee.targetFlowerId = targetId;
+          bee.handlingRemaining = 0.05 * (b + 1);
+          h.addBee(bee);
+        }
+      },
+    });
+
+    const monitor = new ContinuousInvariantMonitor({ enforceNocturnalRules: true });
+    expect(engine.getSnapshot().flowers.size).toBe(100);
+
+    // Lower cap to 80 -> all 100 living flowers remain intact
+    expect(engine.setPopulationCaps({ maxFlowers: 80 })).toBe(true);
+    expect(engine.getSnapshot().flowers.size).toBe(100);
+
+    // Step 1 (100 living >= 80): bee 0 pollination blocked without space failure
+    engine.step();
+    expect(engine.getSnapshot().flowers.size).toBe(100);
+    expect(engine.getSnapshot().dailyEvents.flowerBirths).toBe(0);
+    expect(engine.getSnapshot().dailyEvents.flowerReproductionSpaceFailures).toBe(0);
+
+    // Step 2 (20 flowers expire -> 80 living == 80): bee 1 pollination still blocked at exact cap 80!
+    engine.step();
+    expect(engine.getSnapshot().flowers.size).toBe(80);
+    expect(engine.getSnapshot().dailyEvents.flowerBirths).toBe(0);
+    expect(engine.getSnapshot().dailyEvents.flowerReproductionSpaceFailures).toBe(0);
+
+    // Step 3 (1 flower expires -> 79 living < 80): bee 2 pollination ADMITTED, bringing living 79 -> 80!
+    engine.step();
+    expect(engine.getSnapshot().flowers.size).toBe(80);
+    expect(engine.getSnapshot().dailyEvents.flowerBirths).toBe(1);
+    expect(engine.getSnapshot().dailyEvents.successfulPollinations).toBe(1);
+    expect(engine.getSnapshot().dailyEvents.flowerReproductionSpaceFailures).toBe(0);
+
+    // Step 4 (80 living == 80 again): bee 3 pollination blocked again!
+    engine.step();
+    expect(engine.getSnapshot().flowers.size).toBe(80);
+    expect(engine.getSnapshot().dailyEvents.flowerBirths).toBe(1);
+    expect(engine.getSnapshot().dailyEvents.flowerReproductionSpaceFailures).toBe(0);
+    expect(monitor.check(engine.getSnapshot(), engine.getStatisticsHistory())).toEqual([]);
+
+    // Equivalent bee cap lowering below live count (10 -> 8 -> 7 -> 8) + restart preservation
+    const beeEngine = createRealEngine({
+      seed: 'v2-bee-cap-10-8-7-8',
+      createRng: () => createConstantRng(0.05),
+      setupWorld: (_w, h) => {
+        const hiveId = h.nextId('hive');
+        h.addHive(h.createHive({ id: hiveId, position: { x: 50, z: 50 }, founderGenome: REFERENCE_BEE_GENOME }));
+        // 10 living bees: 7 persistent (0..6), 1 expires at step 3 (idx 7), 2 expire at step 2 (idx 8, 9)
+        for (let i = 0; i < 10; i += 1) {
+          const birthTime = i >= 8 ? -599.9 : i === 7 ? -599.85 : 0;
+          const bee = h.createBee({
+            id: h.nextId('bee'),
+            hiveId,
+            genome: REFERENCE_BEE_GENOME,
+            position: { x: 50, z: 50 },
+            birthTime,
+          });
+          // Bees 0, 1, 2 deposit on steps 1, 2, 3 (v=2.5 u/s = 0.125 u/step -> 0, 0.15, 0.30 units)
+          if (i < 3) {
+            bee.position = { x: 50 + i * 0.15, z: 50 };
+            bee.state = i === 0 ? 'depositing' : 'returning_to_hive';
+            bee.carriedNectar = 5;
+          }
+          h.addBee(bee);
+        }
+      },
+    });
+    expect(beeEngine.setPopulationCaps({ maxBees: 8 })).toBe(true);
+    expect(beeEngine.getSnapshot().bees.size).toBe(10); // zero forced removals
+
+    // Step 1 (10 >= 8): bee 0 blocked
+    beeEngine.step();
+    expect(beeEngine.getSnapshot().bees.size).toBe(10);
+    expect(beeEngine.getSnapshot().dailyEvents.beeBirths).toBe(0);
+
+    // Step 2 (2 expire -> 8 == 8): bee 1 still blocked at 8
+    beeEngine.step();
+    expect(beeEngine.getSnapshot().bees.size).toBe(8);
+    expect(beeEngine.getSnapshot().dailyEvents.beeBirths).toBe(0);
+
+    // Step 3 (1 expires -> 7 < 8): bee 2 admitted, bringing living 7 -> 8!
+    beeEngine.step();
+    expect(beeEngine.getSnapshot().bees.size).toBe(8);
+    expect(beeEngine.getSnapshot().dailyEvents.beeBirths).toBe(1);
+
+    // Restart preserves active caps (maxFlowers=2000, maxBees=8)
+    beeEngine.reset();
+    expect(beeEngine.getPopulationCaps()).toEqual({ maxFlowers: 2000, maxBees: 8 });
+  });
 });

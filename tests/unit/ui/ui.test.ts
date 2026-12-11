@@ -16,10 +16,13 @@ import type {
 } from '../../../src/shared/types.ts';
 import {
   EntityInspector,
+  parsePopulationCapDraft,
+  parseSeedInput,
   SidePanelControls,
   SimulationControls,
   StatisticsPanel,
 } from '../../../src/ui/index.ts';
+import { shouldIgnoreCameraShortcutTarget } from '../../../src/rendering/interaction/cameraController.ts';
 
 function makeFlower(
   id: string,
@@ -182,9 +185,23 @@ describe('SimulationControls (UI-01 through UI-10, V2 §20.3)', () => {
     expect(html).toContain('Daylight');
     expect(html).toContain('Flowers: <strong>60</strong>');
     expect(html).toContain('Bees: <strong>45</strong>');
-    expect(html).toContain('floral-42');
-    expect(html).toContain('Restart (Same Seed)');
-    expect(html).toContain('Restart (New Seed)');
+    // Active run seed displayed separately while seed input starts blank
+    expect(html).toContain('Run seed:');
+    expect(html).toContain('data-testid="active-run-seed">floral-42</code>');
+    expect(html).toContain('id="fc-seed-input"');
+    expect(html).toContain('value=""');
+    expect(html).toContain('placeholder="Random if blank"');
+    expect(html).toContain('>Restart</button>');
+  });
+
+  it('parses blank/whitespace seed inputs as null (random) and preserves explicit seeds including 0 (UI-30, UI-31)', () => {
+    expect(parseSeedInput('')).toBeNull();
+    expect(parseSeedInput('   \t  ')).toBeNull();
+    expect(parseSeedInput('0')).toBe(0);
+    expect(parseSeedInput(' 0 ')).toBe(0);
+    expect(parseSeedInput('748291')).toBe(748291);
+    expect(parseSeedInput('-42')).toBe(-42);
+    expect(parseSeedInput('  floral-42  ')).toBe('floral-42');
   });
 
   it('displays exact V2 midnight-based clock transitions at steps 0, 2099, 2100, and 2400 with short Night label', () => {
@@ -320,7 +337,7 @@ describe('SidePanelControls (V2 §20.1, §20.4)', () => {
     expect(followHtml).toContain('Following');
   });
 
-  it('renders independent Maximum flowers and Maximum bees sliders (1..2000) showing applied caps distinctly from live counts', () => {
+  it('renders independent Maximum flowers and Maximum bees sliders and editable number fields (1..2000) showing applied caps distinctly from live counts', () => {
     const html = renderToStaticMarkup(
       createElement(SidePanelControls, {
         cameraMode: 'free',
@@ -337,12 +354,38 @@ describe('SidePanelControls (V2 §20.1, §20.4)', () => {
     expect(html).toContain('min="1"');
     expect(html).toContain('max="2000"');
     expect(html).toContain('step="1"');
+    expect(html).toContain('data-testid="flower-cap-input"');
+    expect(html).toContain('data-testid="bee-cap-input"');
+    expect(html).toContain('inputMode="numeric"');
     expect(html).toContain('value="250"');
     expect(html).toContain('value="20"');
     expect(html).toContain('Cap: <strong>250</strong>');
     expect(html).toContain('Live: 60');
     expect(html).toContain('Cap: <strong>20</strong>');
     expect(html).toContain('Live: 45');
+  });
+
+  it('validates cap number drafts strictly for whole numbers 1..2000 and rejects blank, fractional, nonnumeric, and out-of-range values (V2 §20.4)', () => {
+    expect(parsePopulationCapDraft('1')).toEqual({ valid: true, value: 1 });
+    expect(parsePopulationCapDraft('2000')).toEqual({ valid: true, value: 2000 });
+    expect(parsePopulationCapDraft(' 80 ')).toEqual({ valid: true, value: 80 });
+
+    const invalidDrafts = ['', '   ', '0', '-5', '2001', '12.5', 'abc', '1e2', '80px'];
+    for (const draft of invalidDrafts) {
+      const result = parsePopulationCapDraft(draft);
+      expect(result.valid).toBe(false);
+      if (!result.valid) {
+        expect(result.message).toContain('1 to 2,000');
+      }
+    }
+
+    // Verify camera shortcut guard suppresses shortcuts when an editable cap input has focus
+    const mockInputTarget = {
+      tagName: 'INPUT',
+      isContentEditable: false,
+      getAttribute: () => null,
+    } as unknown as EventTarget;
+    expect(shouldIgnoreCameraShortcutTarget(mockInputTarget)).toBe(true);
   });
 });
 

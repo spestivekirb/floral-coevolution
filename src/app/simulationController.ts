@@ -15,7 +15,6 @@ import type {
 } from '../shared/types.ts';
 import {
   createSimulationEngine,
-  DEFAULT_SIMULATION_SEED,
   type SimulationEngine,
 } from '../simulation/core/index.ts';
 
@@ -53,7 +52,7 @@ export interface SimulationControllerOptions {
   readonly now?: () => number;
   readonly requestFrame?: (cb: (timestampMs: number) => void) => number;
   readonly cancelFrame?: (handle: number) => void;
-  readonly generateRandomSeed?: () => SimulationSeed;
+  readonly generateRandomSeed?: (previousSeed?: SimulationSeed) => SimulationSeed;
 }
 
 const DEFAULT_MAX_FRAME_DELTA_SECONDS = 0.1;
@@ -67,9 +66,9 @@ function defaultNow(): number {
   return Date.now();
 }
 
-function defaultGenerateRandomSeed(previousSeed: SimulationSeed): number {
+function defaultGenerateRandomSeed(previousSeed?: SimulationSeed): number {
   let candidate = Math.floor(Math.random() * 999_999_999) + 1;
-  if (candidate === previousSeed) {
+  if (previousSeed !== undefined && candidate === previousSeed) {
     candidate = (candidate % 999_999_999) + 1;
   }
   return candidate;
@@ -97,15 +96,23 @@ export class SimulationController {
   private readonly now: () => number;
   private readonly requestFrame: (cb: (timestampMs: number) => void) => number;
   private readonly cancelFrame: (handle: number) => void;
-  private readonly generateRandomSeed: (previousSeed: SimulationSeed) => SimulationSeed;
+  private readonly generateRandomSeed: (previousSeed?: SimulationSeed) => SimulationSeed;
   private readonly listeners = new Set<() => void>();
 
   constructor(options: SimulationControllerOptions = {}) {
-    this.engine =
-      options.engine ??
-      createSimulationEngine(undefined, {
-        seed: options.initialSeed ?? DEFAULT_SIMULATION_SEED,
+    this.generateRandomSeed = options.generateRandomSeed ?? defaultGenerateRandomSeed;
+
+    if (options.engine !== undefined) {
+      this.engine = options.engine;
+    } else {
+      const resolvedSeed =
+        options.initialSeed !== undefined
+          ? options.initialSeed
+          : this.generateRandomSeed(undefined);
+      this.engine = createSimulationEngine(undefined, {
+        seed: resolvedSeed,
       });
+    }
 
     this.isRunning = options.initialRunning ?? true;
     this.speed = options.initialSpeed ?? 1;
@@ -132,7 +139,6 @@ export class SimulationController {
           clearTimeout(handle);
         }
       });
-    this.generateRandomSeed = options.generateRandomSeed ?? defaultGenerateRandomSeed;
 
     this.lastKnownHistoryLength = this.engine.getStatisticsHistory().length;
     this.uiState = this.buildUiState();

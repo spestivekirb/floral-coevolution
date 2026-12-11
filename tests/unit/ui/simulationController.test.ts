@@ -412,4 +412,76 @@ describe('SimulationController (UI-01..UI-10, UI-20)', () => {
 
     controller.dispose();
   });
+
+  it('chooses a concrete random seed on launch when no explicit seed or engine is provided, while preserving explicit seed 0 and injected engines (UI-29, UI-30, UI-31)', () => {
+    const generatedSeeds = [748291, 912345];
+    let idx = 0;
+    const generateRandomSeed = vi.fn(() => {
+      const next = generatedSeeds[idx] ?? 999999;
+      idx += 1;
+      return next;
+    });
+
+    // Normal browser launch (no initialSeed, no engine) calls generateRandomSeed once
+    const controller = new SimulationController({
+      initialRunning: false,
+      generateRandomSeed,
+    });
+    expect(generateRandomSeed).toHaveBeenCalledTimes(1);
+    expect(controller.getUiState().snapshot.seed).toBe(748291);
+    const firstLaunchFlowers = Array.from(
+      controller.getUiState().snapshot.flowers.values(),
+    ).map((f) => ({ id: f.id, x: f.position.x, z: f.position.z, color: f.genome.color }));
+
+    // Blank-input random restart calls generateRandomSeed again with previous seed
+    controller.restartNewSeed();
+    expect(generateRandomSeed).toHaveBeenCalledTimes(2);
+    expect(generateRandomSeed).toHaveBeenLastCalledWith(748291);
+    expect(controller.getUiState().snapshot.seed).toBe(912345);
+
+    // Re-entering the previously displayed random seed reproduces the exact initial world
+    controller.restartWithSeed(748291);
+    expect(controller.getUiState().snapshot.seed).toBe(748291);
+    const reproducedFlowers = Array.from(
+      controller.getUiState().snapshot.flowers.values(),
+    ).map((f) => ({ id: f.id, x: f.position.x, z: f.position.z, color: f.genome.color }));
+    expect(reproducedFlowers).toEqual(firstLaunchFlowers);
+
+    // Explicit seed 0 is preserved on launch and on restart without calling generateRandomSeed
+    const unusedGenerator = vi.fn(() => 555555);
+    const zeroController = new SimulationController({
+      initialSeed: 0,
+      initialRunning: false,
+      generateRandomSeed: unusedGenerator,
+    });
+    expect(unusedGenerator).not.toHaveBeenCalled();
+    expect(zeroController.getUiState().snapshot.seed).toBe(0);
+    const zeroFlowers = Array.from(
+      zeroController.getUiState().snapshot.flowers.values(),
+    ).map((f) => ({ id: f.id, x: f.position.x, z: f.position.z }));
+
+    controller.restartWithSeed(0);
+    expect(controller.getUiState().snapshot.seed).toBe(0);
+    expect(
+      Array.from(controller.getUiState().snapshot.flowers.values()).map((f) => ({
+        id: f.id,
+        x: f.position.x,
+        z: f.position.z,
+      })),
+    ).toEqual(zeroFlowers);
+
+    // Injected engine is preserved without calling generateRandomSeed
+    const injectedEngine = createSimulationEngine(undefined, { seed: 'injected-seed' });
+    const injectedController = new SimulationController({
+      engine: injectedEngine,
+      initialRunning: false,
+      generateRandomSeed: unusedGenerator,
+    });
+    expect(unusedGenerator).not.toHaveBeenCalled();
+    expect(injectedController.getUiState().snapshot.seed).toBe('injected-seed');
+
+    controller.dispose();
+    zeroController.dispose();
+    injectedController.dispose();
+  });
 });
