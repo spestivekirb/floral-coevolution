@@ -81,25 +81,22 @@
   color: #ffffff;
 }
 
+.fc-controls-clock {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .fc-clock-day {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-}
-
-.fc-clock-bio-day {
-  padding: 0.12rem 0.45rem;
-  border-radius: 999px;
-  background: rgba(51, 65, 85, 0.75);
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  color: #e2e8f0;
-  font-size: 0.75rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .fc-clock-time {
   color: #cbd5e1;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .fc-phase-badge {
@@ -109,6 +106,7 @@
   border-radius: 999px;
   font-size: 0.75rem;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .fc-phase-dawn {
@@ -517,4 +515,95 @@
   margin-left: auto;
   color: #cbd5e1;
   font-variant-numeric: tabular-nums;
+}
+
+/* Side-panel camera & population cap controls */
+.fc-side-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(30, 41, 59, 0.4);
+  font-size: 0.8rem;
+}
+
+.fc-side-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.fc-side-controls-title {
+  color: #cbd5e1;
+  font-weight: 600;
+  font-size: 0.78rem;
+}
+
+.fc-camera-mode-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.fc-camera-follow-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.22);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.fc-cap-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.fc-cap-slider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.fc-cap-slider-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.fc-cap-slider-label {
+  color: #e2e8f0;
+  font-size: 0.76rem;
+  font-weight: 500;
+}
+
+.fc-cap-slider-values {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.73rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.fc-cap-applied {
+  color: #f8fafc;
+}
+
+.fc-cap-live {
+  color: #94a3b8;
+}
+
+.fc-range-input {
+  width: 100%;
+  margin: 0;
+  accent-color: #3b82f6;
+  cursor: pointer;
 }

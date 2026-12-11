@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useSimulationController } from './app/useSimulationController.ts';
 import {
   EntityInspector,
+  SidePanelControls,
   SimulationControls,
   StatisticsPanel,
 } from './ui/index.ts';
@@ -18,6 +19,8 @@ export function App() {
     restartWithSeed,
     restartNewSeed,
     selectEntity,
+    setCameraMode,
+    setPopulationCaps,
   } = useSimulationController();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -30,8 +33,16 @@ export function App() {
     }
   }, [state.selectedEntity]);
 
-  const { snapshot, history, latestStatistics, isRunning, speed, selectedEntity } =
-    state;
+  const {
+    snapshot,
+    history,
+    latestStatistics,
+    isRunning,
+    speed,
+    selectedEntity,
+    cameraMode,
+    populationCaps,
+  } = state;
 
   return (
     <div className="fc-app">
@@ -59,7 +70,7 @@ export function App() {
           />
 
           <div className="fc-viewport-hint" aria-hidden="true">
-            Drag to orbit · Right-drag to pan · Scroll to zoom · Click flower, bee, or hive to inspect
+            WASD move · Q/E orbit · Z/C zoom · F follow · O overhead · Drag/Scroll camera · Click entity to inspect
           </div>
 
           {!sidebarOpen && (
@@ -105,6 +116,15 @@ export function App() {
                 Hide
               </button>
             </div>
+
+            <SidePanelControls
+              cameraMode={cameraMode}
+              flowerPopulation={snapshot.flowers.size}
+              beePopulation={snapshot.bees.size}
+              populationCaps={populationCaps}
+              onCameraModeChange={setCameraMode}
+              onPopulationCapsChange={setPopulationCaps}
+            />
 
             <div className="fc-sidebar-body">
               {sidebarView === 'inspector' ? (

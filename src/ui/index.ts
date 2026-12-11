@@ -1,4 +1,9 @@
 export {
+  SidePanelControls,
+  type SidePanelControlsProps,
+} from './controls/SidePanelControls.tsx';
+
+export {
   SimulationControls,
   type SimulationControlsProps,
 } from './controls/SimulationControls.tsx';
