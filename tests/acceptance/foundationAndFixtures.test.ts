@@ -10,14 +10,15 @@ import {
   getFlowerRadius,
   getFlowerWidth,
   getPollenProduction,
+  getTimeSinceMidnight,
   getWorldDetectionRadius,
   getWorldFlightSpeed,
   isWithinField,
 } from '../../src/shared/math.ts';
 import type {
-  Bee,
   Flower,
   Hive,
+  ReadonlyBee,
   SimulationSnapshot,
   StatisticsSnapshot,
 } from '../../src/shared/types.ts';
@@ -53,7 +54,9 @@ import {
   oracleColourSimilarity,
   oracleFlowerGeneticCompatibility,
   oracleFlowerGeneticDistance,
+  oracleFormatClockMMSS,
   oracleNectarExtractionProbability,
+  oracleTimeSinceMidnight,
   toCanonicalState,
 } from '../fixtures/index.ts';
 
@@ -78,7 +81,7 @@ function createValidMinimalSnapshot(stepCount = 0): SimulationSnapshot {
     remainingNectarVisits: 4,
     offspringCount: 0,
   };
-  const bee: Bee = {
+  const bee: ReadonlyBee = {
     id: 'bee-1',
     hiveId: hive.id,
     genome: REFERENCE_BEE_GENOME,
@@ -97,6 +100,7 @@ function createValidMinimalSnapshot(stepCount = 0): SimulationSnapshot {
     depositedNectarCredit: 0,
     pollenMemory: null,
     lastVisitedFlowerId: null,
+    visitedFlowerIdsToday: [],
     offspringCount: 0,
   };
 
@@ -197,6 +201,12 @@ describe('Phase 1 independent foundation audit (FND-01..FND-10)', () => {
     expect(cfg.environment.fieldLength).toBe(SPEC.fieldLength);
     expect(cfg.time.dayDuration).toBe(SPEC.dayDuration);
     expect(cfg.time.fixedTimestep).toBe(SPEC.fixedTimestep);
+    expect(cfg.time.dawnDuration).toBe(SPEC.dawnDuration);
+    expect(cfg.time.daylightDuration).toBe(SPEC.daylightDuration);
+    expect(cfg.time.sunsetDuration).toBe(SPEC.sunsetDuration);
+    expect(cfg.time.nightDuration).toBe(SPEC.nightDuration);
+    expect(cfg.population.maxFlowers).toBe(SPEC.defaultMaxFlowers);
+    expect(cfg.population.maxBees).toBe(SPEC.defaultMaxBees);
     expect(cfg.behavior.flightSpeedMultiplier).toBe(SPEC.flightSpeedMultiplier);
     expect(derived.stepsPerDay).toBe(SPEC.stepsPerDay);
     expect(derived.darknessStartTime).toBe(SPEC.darknessStartTime);
@@ -217,6 +227,19 @@ describe('Phase 1 independent foundation audit (FND-01..FND-10)', () => {
     const valid = createSimulationConfig({ population: { hiveCount: 2 } });
     expect(deriveSimulationConfig(valid).maxTotalBees).toBe(100);
     expect(DEFAULT_SIMULATION_CONFIG.population.hiveCount).toBe(3);
+
+    // Valid V2 low global population caps (below nominal initial counts)
+    const lowCaps = createSimulationConfig({ population: { maxFlowers: 7, maxBees: 10 } });
+    const derivedLowCaps = deriveSimulationConfig(lowCaps);
+    expect(derivedLowCaps.initialFlowerPopulation).toBe(7);
+    expect(derivedLowCaps.initialBeePopulation).toBe(10);
+    expect(derivedLowCaps.maxTotalBees).toBe(10);
+
+    // Invalid global population caps rejected
+    for (const badCap of [0, -1, 2001, 12.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => createSimulationConfig({ population: { maxFlowers: badCap } })).toThrow();
+      expect(() => createSimulationConfig({ population: { maxBees: badCap } })).toThrow();
+    }
 
     expect(() => createSimulationConfig({ time: { supportedSpeeds: [] } })).toThrow();
     expect(() =>
@@ -280,15 +303,40 @@ describe('Phase 1 independent foundation audit (FND-01..FND-10)', () => {
       expect(getWorldDetectionRadius(row.gene)).toBeCloseTo(row.worldRadius, 12);
     }
 
-    // Exact day phase boundaries
+    // Exact V2 day phase boundaries (15s dawn / 60s daylight / 15s sunset / 30s night)
     expect(getDayPhase(0)).toBe('dawn');
-    expect(getDayPhase(9.95)).toBe('dawn');
-    expect(getDayPhase(10)).toBe('daylight');
-    expect(getDayPhase(79.95)).toBe('daylight');
-    expect(getDayPhase(80)).toBe('sunset');
+    expect(getDayPhase(14.95)).toBe('dawn');
+    expect(getDayPhase(15)).toBe('daylight');
+    expect(getDayPhase(74.95)).toBe('daylight');
+    expect(getDayPhase(75)).toBe('sunset');
     expect(getDayPhase(89.95)).toBe('sunset');
     expect(getDayPhase(90)).toBe('night');
     expect(getDayPhase(119.95)).toBe('night');
+
+    // Exact V2 midnight-offset display clock derivation (TEST_PLAN §20.3)
+    const clockCases: readonly {
+      step: number;
+      bioDay: number;
+      phase: 'dawn' | 'daylight' | 'sunset' | 'night';
+      mmss: string;
+    }[] = [
+      { step: 0, bioDay: 1, phase: 'dawn', mmss: '00:15' },
+      { step: 300, bioDay: 1, phase: 'daylight', mmss: '00:30' },
+      { step: 1500, bioDay: 1, phase: 'sunset', mmss: '01:30' },
+      { step: 1800, bioDay: 1, phase: 'night', mmss: '01:45' },
+      { step: 2099, bioDay: 1, phase: 'night', mmss: '01:59' },
+      { step: 2100, bioDay: 2, phase: 'night', mmss: '00:00' },
+      { step: 2400, bioDay: 2, phase: 'dawn', mmss: '00:15' },
+    ];
+    for (const c of clockCases) {
+      const clock = computeSimulationClock(c.step);
+      expect(clock.biologicalDay).toBe(c.bioDay);
+      expect(clock.phase).toBe(c.phase);
+      const oracleSeconds = oracleTimeSinceMidnight(clock.stepOfDay);
+      expect(clock.timeSinceMidnight).toBeCloseTo(oracleSeconds, 12);
+      expect(getTimeSinceMidnight(clock.stepOfDay)).toBeCloseTo(oracleSeconds, 12);
+      expect(oracleFormatClockMMSS(clock.timeSinceMidnight)).toBe(c.mmss);
+    }
 
     // Reproductive budget derivation
     for (const ri of [0, 0.25, 0.5, 0.75, 1]) {
