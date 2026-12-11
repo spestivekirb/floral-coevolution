@@ -207,6 +207,8 @@ describe('Phase 1 independent foundation audit (FND-01..FND-10)', () => {
     expect(cfg.time.nightDuration).toBe(SPEC.nightDuration);
     expect(cfg.population.maxFlowers).toBe(SPEC.defaultMaxFlowers);
     expect(cfg.population.maxBees).toBe(SPEC.defaultMaxBees);
+    expect(cfg.nectar.beeReturnToHiveThreshold).toBe(SPEC.returnThreshold);
+    expect(cfg.nectar.beeDailyCollectionRestTarget).toBe(SPEC.dailyCollectionRestTarget);
     expect(cfg.behavior.flightSpeedMultiplier).toBe(SPEC.flightSpeedMultiplier);
     expect(derived.stepsPerDay).toBe(SPEC.stepsPerDay);
     expect(derived.darknessStartTime).toBe(SPEC.darknessStartTime);
@@ -240,6 +242,17 @@ describe('Phase 1 independent foundation audit (FND-01..FND-10)', () => {
       expect(() => createSimulationConfig({ population: { maxFlowers: badCap } })).toThrow();
       expect(() => createSimulationConfig({ population: { maxBees: badCap } })).toThrow();
     }
+
+    // Invalid daily collection rest target rejected
+    for (const badTarget of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        createSimulationConfig({ nectar: { beeDailyCollectionRestTarget: badTarget } }),
+      ).toThrow();
+    }
+    expect(
+      createSimulationConfig({ nectar: { beeDailyCollectionRestTarget: 7 } }).nectar
+        .beeDailyCollectionRestTarget,
+    ).toBe(7);
 
     expect(() => createSimulationConfig({ time: { supportedSpeeds: [] } })).toThrow();
     expect(() =>

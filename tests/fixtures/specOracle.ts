@@ -54,6 +54,7 @@ export const SPEC = Object.freeze({
   reproductiveBudget: 1,
   dailyNectarVisits: 4,
   returnThreshold: 5,
+  dailyCollectionRestTarget: 5, // DESIGN.md §6.9, §7.4 V2
   beeReproductionCost: 5,
   beeReproductionProbability: 0.5,
   beeMinDailyNectar: 3,
