@@ -383,13 +383,15 @@ describe('Bee behaviour FSM and state transitions (ECO-14 through ECO-23)', () =
         nectarProduction: 2,
       }),
     });
+    // Carry-over load (4 carried, 1 collected today) + 3 extracted -> 7 carried (>= 5 threshold),
+    // 4 collected today (< 5 daily completion target): ordinary return that resumes searching after deposit.
     const bee = makeBee('bee-1', hive.id, {
       position: { x: 50.3, z: 50 },
       state: 'handling_flower',
       targetFlowerId: visitedFlower.id,
       handlingRemaining: 0.05,
       carriedNectar: 4,
-      dailyNectarCollected: 4,
+      dailyNectarCollected: 1,
       lifetimeNectarCollected: 4,
     });
 

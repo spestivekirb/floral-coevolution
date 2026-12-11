@@ -30,6 +30,21 @@ export function hasMetDailySurvivalQuota(
 }
 
 /**
+ * Returns true when a bee has collected enough nectar during the current
+ * biological day to complete its daily collection target and immediately
+ * return to its hive to rest until sunrise (DESIGN.md §6.9, §7.4).
+ */
+export function hasMetDailyCollectionRestTarget(
+  bee: Pick<Bee, 'dailyNectarCollected'>,
+  config: SimulationConfig = DEFAULT_SIMULATION_CONFIG,
+): boolean {
+  return (
+    bee.dailyNectarCollected + TIME_EPSILON >=
+    config.nectar.beeDailyCollectionRestTarget
+  );
+}
+
+/**
  * Estimates uninterrupted direct flight time in simulated seconds between two
  * horizontal positions using the bee's genetic flight speed and configured
  * flight speed multiplier.

@@ -481,6 +481,8 @@ export interface BehaviorConfig {
 export interface NectarConfig {
   readonly dailyNectarVisitsPerFlower: number;
   readonly beeReturnToHiveThreshold: number;
+  /** Daily biological-day nectar collection target triggering a return to rest until sunrise. */
+  readonly beeDailyCollectionRestTarget: number;
 }
 
 export interface ReproductionConfig {

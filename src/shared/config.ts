@@ -135,6 +135,7 @@ export const DEFAULT_SIMULATION_CONFIG: SimulationConfig = deepFreeze({
   nectar: {
     dailyNectarVisitsPerFlower: 4,
     beeReturnToHiveThreshold: 5,
+    beeDailyCollectionRestTarget: 5,
   },
   reproduction: {
     minGeneticCompatibility: 0.2,
@@ -555,6 +556,11 @@ export function validateSimulationConfig(
   }
   if (!isFinitePositive(nectar.beeReturnToHiveThreshold)) {
     errors.push('nectar.beeReturnToHiveThreshold must be positive.');
+  }
+  if (!isFinitePositive(nectar.beeDailyCollectionRestTarget)) {
+    errors.push(
+      'nectar.beeDailyCollectionRestTarget must be a positive finite number.',
+    );
   }
 
   // Reproduction
