@@ -6,6 +6,7 @@ import type {
   Vec2,
 } from '../../shared/types.ts';
 import {
+  hasMetDailyCollectionRestTarget,
   hasMetDailySurvivalQuota,
   shouldBeginPredictiveNightReturn,
 } from '../behavior/nocturnal.ts';
@@ -307,8 +308,9 @@ export function attemptPollenPickup(
 
 /**
  * Evaluates step 5 of visit resolution: clears visit handling fields and
- * selects the bee's next behavioural state according to carry threshold,
- * predictive return, and darkness/midnight rules.
+ * selects the bee's next behavioural state according to daily collection
+ * completion, carry threshold, predictive return, and darkness/midnight rules
+ * (DESIGN.md §6.7–§6.9, §7.4).
  */
 function finalizeVisitState(bee: Bee, ctx: EcologyStepContext): boolean {
   bee.targetFlowerId = null;
@@ -317,6 +319,10 @@ function finalizeVisitState(bee: Bee, ctx: EcologyStepContext): boolean {
 
   const { clock } = ctx.world;
   const quotaMet = hasMetDailySurvivalQuota(bee, ctx.config);
+  const dailyCollectionTargetMet = hasMetDailyCollectionRestTarget(
+    bee,
+    ctx.config,
+  );
   const hitCarryThreshold =
     bee.carriedNectar + FLOAT_EPSILON >=
     ctx.config.nectar.beeReturnToHiveThreshold;
@@ -328,6 +334,7 @@ function finalizeVisitState(bee: Bee, ctx: EcologyStepContext): boolean {
   const shouldReturnForNight =
     clock.isPostMidnightNight ||
     (clock.isDark && quotaMet) ||
+    dailyCollectionTargetMet ||
     predictiveNightReturn;
 
   if (shouldReturnForNight) {

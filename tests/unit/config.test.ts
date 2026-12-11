@@ -73,6 +73,7 @@ describe('DEFAULT_SIMULATION_CONFIG', () => {
 
     expect(nectar.dailyNectarVisitsPerFlower).toBe(4);
     expect(nectar.beeReturnToHiveThreshold).toBe(5);
+    expect(nectar.beeDailyCollectionRestTarget).toBe(5);
 
     expect(reproduction.minGeneticCompatibility).toBe(0.2);
     expect(reproduction.maxGeneticCompatibility).toBe(0.8);
@@ -364,6 +365,25 @@ describe('createSimulationConfig and validateSimulationConfig', () => {
       expect(() =>
         createSimulationConfig({ population: { maxBees: invalid } }),
       ).toThrow(/maxBees/);
+    }
+  });
+
+  it('validates beeDailyCollectionRestTarget independently of carry threshold, survival quota, and reproduction cost', () => {
+    const custom = createSimulationConfig({
+      nectar: { beeDailyCollectionRestTarget: 8 },
+    });
+    expect(custom.nectar.beeDailyCollectionRestTarget).toBe(8);
+    expect(custom.nectar.beeReturnToHiveThreshold).toBe(5);
+    expect(custom.lifespan.beeMinDailyNectar).toBe(3);
+    expect(custom.reproduction.beeReproductionCost).toBe(5);
+    expect(DEFAULT_SIMULATION_CONFIG.nectar.beeDailyCollectionRestTarget).toBe(5);
+
+    for (const invalid of [0, -1, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        createSimulationConfig({
+          nectar: { beeDailyCollectionRestTarget: invalid },
+        }),
+      ).toThrow(/beeDailyCollectionRestTarget/);
     }
   });
 
