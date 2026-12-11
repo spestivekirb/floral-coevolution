@@ -166,6 +166,7 @@ export class CameraController {
   private readonly keyboardTarget: EventTarget | null;
   private readonly visibilityTarget: EventTarget | null;
   private readonly now: () => number;
+  private readonly rawControlsUpdate: (deltaTime?: number) => boolean;
 
   private mode: CameraMode = 'free';
   private previousNonFollowMode: 'free' | 'overhead' = 'free';
@@ -184,6 +185,15 @@ export class CameraController {
   private readonly tmpMove = new THREE.Vector3();
   private readonly tmpOffset = new THREE.Vector3();
   private readonly tmpTargetOffset = new THREE.Vector3();
+  private readonly tmpPrevPos = new THREE.Vector3();
+  private readonly tmpPrevTarget = new THREE.Vector3();
+  private readonly tmpPrevOffset = new THREE.Vector3();
+  private readonly tmpNextOffset = new THREE.Vector3();
+  private readonly tmpPanDelta = new THREE.Vector3();
+  private readonly tmpSphPrev = new THREE.Spherical();
+  private readonly tmpSphNext = new THREE.Spherical();
+  private readonly tmpSphPivot = new THREE.Spherical();
+  private readonly tmpQuat = new THREE.Quaternion();
 
   constructor(
     domElement: HTMLElement,
@@ -237,7 +247,20 @@ export class CameraController {
     const defaultPose = this.computeDefaultFreePose();
     this.camera.position.copy(defaultPose.position);
     this.controls.target.copy(defaultPose.target);
-    this.controls.update();
+
+    const rawUpdate = this.controls.update.bind(this.controls);
+    this.rawControlsUpdate = rawUpdate;
+    this.controls.update = (deltaTime?: number): boolean => {
+      if (this.mode === 'free') {
+        const selectedPivot = this.resolveSelectedEntityPivot();
+        if (selectedPivot !== null) {
+          return this.updateControlsAroundEntityPivot(selectedPivot, deltaTime);
+        }
+      }
+      return rawUpdate(deltaTime);
+    };
+
+    this.rawControlsUpdate();
 
     this.attachKeyboardListeners();
   }
@@ -403,9 +426,10 @@ export class CameraController {
 
     // Free mode
     if (this.mode === 'free' && dt > 0) {
+      const selectedPivot = this.resolveSelectedEntityPivot();
+      const activePivot = selectedPivot ?? this.controls.target;
       this.applyGroundMovementKeys(dt);
-      const pivot = this.resolveActivePivot();
-      this.applyOrbitAndZoomKeys(dt, pivot);
+      this.applyOrbitAndZoomKeys(dt, activePivot);
     }
 
     this.controls.update();
@@ -502,7 +526,7 @@ export class CameraController {
   private flushControlsDamping(): void {
     const prevDamping = this.controls.enableDamping;
     this.controls.enableDamping = false;
-    this.controls.update();
+    this.rawControlsUpdate();
     this.controls.enableDamping = prevDamping;
   }
 
@@ -695,18 +719,104 @@ export class CameraController {
     return this.getTargetInfo(this.selectedEntity);
   }
 
-  private resolveActivePivot(): THREE.Vector3 {
+  /**
+   * Returns the world pivot of the currently selected entity (or assigned hive
+   * for a resting bee), or `null` when no living entity is selected.
+   */
+  private resolveSelectedEntityPivot(): THREE.Vector3 | null {
     const targetInfo = this.resolveSelectedTargetInfo();
-    if (targetInfo) {
-      if (targetInfo.selection.kind === 'bee' && !targetInfo.visible) {
-        if (targetInfo.assignedHivePosition) {
-          return targetInfo.assignedHivePosition;
-        }
-      } else {
-        return targetInfo.position;
-      }
+    if (!targetInfo) {
+      return null;
     }
-    return this.controls.target;
+    if (targetInfo.selection.kind === 'bee' && !targetInfo.visible) {
+      return targetInfo.assignedHivePosition ?? null;
+    }
+    return targetInfo.position;
+  }
+
+  /**
+   * Runs raw OrbitControls.update() and re-pivots any mouse orbit or wheel-zoom
+   * delta around `pivot` while preserving right-drag panning unchanged.
+   */
+  private updateControlsAroundEntityPivot(
+    pivot: THREE.Vector3,
+    deltaTime?: number,
+  ): boolean {
+    this.tmpPrevPos.copy(this.camera.position);
+    this.tmpPrevTarget.copy(this.controls.target);
+    this.tmpPrevOffset.copy(this.tmpPrevPos).sub(this.tmpPrevTarget);
+
+    const updated = this.rawControlsUpdate(deltaTime);
+
+    this.tmpPanDelta.copy(this.controls.target).sub(this.tmpPrevTarget);
+    this.tmpNextOffset.copy(this.camera.position).sub(this.controls.target);
+
+    if (
+      this.tmpPrevOffset.lengthSq() < 1e-10 ||
+      this.tmpNextOffset.lengthSq() < 1e-10
+    ) {
+      return updated;
+    }
+
+    this.tmpSphPrev.setFromVector3(this.tmpPrevOffset);
+    this.tmpSphNext.setFromVector3(this.tmpNextOffset);
+
+    let dTheta = this.tmpSphNext.theta - this.tmpSphPrev.theta;
+    if (dTheta > Math.PI) dTheta -= Math.PI * 2;
+    if (dTheta < -Math.PI) dTheta += Math.PI * 2;
+    const dPhi = this.tmpSphNext.phi - this.tmpSphPrev.phi;
+    const zoomRatio =
+      this.tmpSphPrev.radius > 1e-6
+        ? this.tmpSphNext.radius / this.tmpSphPrev.radius
+        : 1;
+
+    // Pure pan or idle: keep OrbitControls output untouched.
+    if (
+      Math.abs(dTheta) < 1e-7 &&
+      Math.abs(dPhi) < 1e-7 &&
+      Math.abs(zoomRatio - 1) < 1e-7
+    ) {
+      return updated;
+    }
+
+    this.tmpOffset.copy(this.tmpPrevPos).sub(pivot);
+    const prevPivotDist = this.tmpOffset.length();
+    if (prevPivotDist < 1e-5) {
+      return updated;
+    }
+
+    this.tmpPrevOffset.copy(this.tmpOffset).normalize();
+
+    this.tmpSphPivot.setFromVector3(this.tmpOffset);
+    this.tmpSphPivot.theta += dTheta;
+    this.tmpSphPivot.phi = THREE.MathUtils.clamp(
+      this.tmpSphPivot.phi + dPhi,
+      Math.max(0.01, this.controls.minPolarAngle),
+      this.controls.maxPolarAngle,
+    );
+    this.tmpSphPivot.radius = THREE.MathUtils.clamp(
+      prevPivotDist * zoomRatio,
+      this.controls.minDistance,
+      this.controls.maxDistance,
+    );
+    const actualRatio = this.tmpSphPivot.radius / prevPivotDist;
+
+    this.tmpOffset.setFromSpherical(this.tmpSphPivot);
+    this.tmpNextOffset.copy(this.tmpOffset).normalize();
+    this.tmpQuat.setFromUnitVectors(this.tmpPrevOffset, this.tmpNextOffset);
+
+    this.camera.position.copy(pivot).add(this.tmpOffset).add(this.tmpPanDelta);
+    this.tmpTargetOffset
+      .copy(this.tmpPrevTarget)
+      .sub(pivot)
+      .applyQuaternion(this.tmpQuat)
+      .multiplyScalar(actualRatio);
+    this.controls.target
+      .copy(pivot)
+      .add(this.tmpTargetOffset)
+      .add(this.tmpPanDelta);
+    this.camera.lookAt(this.controls.target);
+    return true;
   }
 
   private applyGroundMovementKeys(dt: number): void {

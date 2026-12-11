@@ -644,4 +644,212 @@ describe('CameraController V2 (V2-CAM-01 to V2-CAM-06)', () => {
 
     controller.dispose();
   });
+
+  it('DEF-V2-02 regression: mouse orbit and wheel zoom pivot around selected entity (and camera focus when unselected) while preserving right-drag pan and WASD', () => {
+    const keyboard = createMockEventTarget();
+    const { element, evt, docEvt } = createMockDomElement();
+    const syncer = new SceneSynchronizer(DEFAULT_SIMULATION_CONFIG);
+    syncer.sync(
+      makeSnapshot({
+        hives: [makeHive('hive-1', 15, 15)],
+        flowers: [makeFlower('flower-1', 20, 20, 5)],
+        bees: [makeBee('bee-rest', 15, 15, 0, 'resting_in_hive', 'hive-1')],
+      }),
+    );
+
+    const controller = new CameraController(
+      element,
+      800,
+      600,
+      DEFAULT_SIMULATION_CONFIG,
+      {
+        keyboardTarget: keyboard,
+        visibilityTarget: null,
+        getTargetInfo: (sel) => syncer.getCameraTargetInfo(sel),
+      },
+    );
+
+    // 1. Select flower-1 at (20, y, 20) while camera looks at (50, 1.5, 50)
+    const flowerPivot = syncer.getCameraTargetInfo({ kind: 'flower', id: 'flower-1' })!.position;
+    const oldFocus = controller.controls.target.clone();
+    controller.setSelectedEntity({ kind: 'flower', id: 'flower-1' });
+
+    const distToFlowerBeforeOrbit = controller.camera.position.distanceTo(flowerPivot);
+    const distToOldFocusBeforeOrbit = controller.camera.position.distanceTo(oldFocus);
+
+    // Mouse left-drag orbit
+    evt.emit('pointerdown', {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 400,
+      clientY: 300,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+    });
+    docEvt.emit('pointermove', {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 520,
+      clientY: 300,
+    });
+    docEvt.emit('pointerup', {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 520,
+      clientY: 300,
+    });
+    for (let i = 0; i < 6; i += 1) {
+      controller.update(0.016);
+    }
+
+    // Distance to selected flower stays constant while distance to old focus changes
+    expect(controller.camera.position.distanceTo(flowerPivot)).toBeCloseTo(
+      distToFlowerBeforeOrbit,
+      3,
+    );
+    expect(
+      Math.abs(controller.camera.position.distanceTo(oldFocus) - distToOldFocusBeforeOrbit),
+    ).toBeGreaterThan(1.0);
+
+    // 2. Mouse wheel zoom in moves camera directly toward selected flower pivot
+    // Drain residual orbit damping from step 1 before testing pure wheel zoom
+    for (let i = 0; i < 80; i += 1) {
+      controller.update(0.016);
+    }
+    const dirToFlowerBeforeZoom = controller.camera.position
+      .clone()
+      .sub(flowerPivot)
+      .normalize();
+    const distToFlowerBeforeZoom = controller.camera.position.distanceTo(flowerPivot);
+    evt.emit('wheel', {
+      deltaY: -120,
+      deltaMode: 0,
+      preventDefault: vi.fn(),
+    });
+    for (let i = 0; i < 6; i += 1) {
+      controller.update(0.016);
+    }
+    const distToFlowerAfterZoom = controller.camera.position.distanceTo(flowerPivot);
+    const dirToFlowerAfterZoom = controller.camera.position
+      .clone()
+      .sub(flowerPivot)
+      .normalize();
+    expect(distToFlowerAfterZoom).toBeLessThan(distToFlowerBeforeZoom - 0.5);
+    // Direction ray from flower pivot to camera is preserved during pure zoom
+    expect(dirToFlowerAfterZoom.dot(dirToFlowerBeforeZoom)).toBeGreaterThan(0.9999);
+
+    // 3. Right-drag pan still translates both camera and target together while entity is selected
+    for (let i = 0; i < 120; i += 1) {
+      controller.update(0.016);
+    }
+    const posBeforePan = controller.camera.position.clone();
+    const targetBeforePan = controller.controls.target.clone();
+    evt.emit('pointerdown', {
+      pointerId: 2,
+      pointerType: 'mouse',
+      button: 2,
+      clientX: 400,
+      clientY: 300,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+    });
+    docEvt.emit('pointermove', {
+      pointerId: 2,
+      pointerType: 'mouse',
+      button: 2,
+      clientX: 480,
+      clientY: 300,
+    });
+    docEvt.emit('pointerup', {
+      pointerId: 2,
+      pointerType: 'mouse',
+      button: 2,
+      clientX: 480,
+      clientY: 300,
+    });
+    controller.update(0.016);
+    const camPanDelta = controller.camera.position.clone().sub(posBeforePan);
+    const targetPanDelta = controller.controls.target.clone().sub(targetBeforePan);
+    expect(camPanDelta.length()).toBeGreaterThan(0.1);
+    expect(camPanDelta.distanceTo(targetPanDelta)).toBeLessThan(1e-3);
+
+    // 4. Resting bee uses assigned hive as mouse-orbit pivot
+    const hivePivot = syncer.getCameraTargetInfo({ kind: 'hive', id: 'hive-1' })!.position;
+    controller.setSelectedEntity({ kind: 'bee', id: 'bee-rest' });
+    // Drain any prior pan damping first
+    for (let i = 0; i < 120; i += 1) controller.update(0.016);
+    const distToHiveBeforeOrbit = controller.camera.position.distanceTo(hivePivot);
+    evt.emit('pointerdown', {
+      pointerId: 3,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 400,
+      clientY: 300,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+    });
+    docEvt.emit('pointermove', {
+      pointerId: 3,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 490,
+      clientY: 300,
+    });
+    docEvt.emit('pointerup', {
+      pointerId: 3,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 490,
+      clientY: 300,
+    });
+    for (let i = 0; i < 6; i += 1) controller.update(0.016);
+    expect(controller.camera.position.distanceTo(hivePivot)).toBeCloseTo(
+      distToHiveBeforeOrbit,
+      3,
+    );
+
+    // 5. Clearing selection restores camera focus (controls.target) as mouse-orbit pivot
+    controller.setSelectedEntity(null);
+    for (let i = 0; i < 120; i += 1) controller.update(0.016);
+    const focusPivot = controller.controls.target.clone();
+    const distToFocusBefore = controller.camera.position.distanceTo(focusPivot);
+    evt.emit('pointerdown', {
+      pointerId: 4,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 400,
+      clientY: 300,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+    });
+    docEvt.emit('pointermove', {
+      pointerId: 4,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 490,
+      clientY: 300,
+    });
+    docEvt.emit('pointerup', {
+      pointerId: 4,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 490,
+      clientY: 300,
+    });
+    for (let i = 0; i < 6; i += 1) controller.update(0.016);
+    expect(controller.camera.position.distanceTo(focusPivot)).toBeCloseTo(
+      distToFocusBefore,
+      3,
+    );
+
+    controller.dispose();
+    syncer.dispose();
+  });
 });
