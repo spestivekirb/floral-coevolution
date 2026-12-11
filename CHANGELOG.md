@@ -2,6 +2,26 @@
 
 All notable changes to **Floral Coevolution** are documented in this file.
 
+## [2.0.0] — Camera, Controls, and Foraging
+
+### Camera and Inspection
+
+- Added keyboard movement, rotation and zoom, close follow for bees and flowers, and a fixed overhead view.
+- Made flying bees easier to select with a small click radius and a magnifier cue.
+- Added a seed dispersal ring for selected flowers, plus a detection ring and home hive highlight for selected bees.
+- Brightened nighttime lighting so the field remains readable.
+
+### Simulation
+
+- Each bee can visit a given flower once per day.
+- Bees that collect five nectar in a day return to their hive, deposit nectar and rest until sunrise. Bees arriving during darkness also stay until sunrise.
+
+### Controls
+
+- Added separate flower and bee population caps with sliders and exact number entry. Lowering a cap preserves living organisms and blocks new births until there’s room.
+- Simplified the clock to show the biological day and time since midnight. Sunrise no longer resets the displayed time.
+- New sessions and blank-seed restarts use a random seed. The active seed is shown so a run can be repeated.
+
 ## [1.0.0] — Initial Release
 
 ### Simulation
