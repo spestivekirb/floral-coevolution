@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_SIMULATION_CONFIG } from '../../../src/shared/config.ts';
-import { computeSimulationClock } from '../../../src/shared/math.ts';
+import {
+  createSimulationConfig,
+  DEFAULT_SIMULATION_CONFIG,
+} from '../../../src/shared/config.ts';
+import {
+  computeSimulationClock,
+  getWorldDetectionRadius,
+} from '../../../src/shared/math.ts';
 import type {
   BeeBehaviorState,
   EntityId,
@@ -12,13 +18,16 @@ import type {
   SimulationSnapshot,
 } from '../../../src/shared/types.ts';
 import {
+  DEFAULT_BEE_PICK_TOLERANCE_PX,
   EntityPicker,
   findEntitySelectionFromObject,
+  findNearestBeeWithinTolerance,
   getBeeYawFromHeading,
   isObjectVisible,
   isPointerClick,
   pickEntityFromIntersections,
   SceneSynchronizer,
+  type BeeHoverFallbackState,
 } from '../../../src/rendering/index.ts';
 
 function createBee(
@@ -27,17 +36,23 @@ function createBee(
   z: number,
   heading = 0,
   state: BeeBehaviorState = 'searching',
+  options?: {
+    hiveId?: EntityId;
+    detectionRadius?: number;
+  },
 ): ReadonlyBee {
+  const detectionRadius = options?.detectionRadius ?? 5;
+  const remaining = 20 - detectionRadius - 5 - 5;
   return {
     id,
-    hiveId: 'hive-1',
+    hiveId: options?.hiveId ?? 'hive-1',
     genome: {
       preferredColor: { r: 200, g: 100, b: 50 },
       colorSelectivity: 0.3,
-      proboscisLength: 5,
+      proboscisLength: Math.max(1, Math.min(10, remaining)),
       bodyWidth: 5,
       flightSpeed: 5,
-      detectionRadius: 5,
+      detectionRadius,
     },
     birthTime: 0,
     exemptFromDailySurvival: false,
@@ -54,6 +69,7 @@ function createBee(
     depositedNectarCredit: 0,
     pollenMemory: null,
     lastVisitedFlowerId: null,
+    visitedFlowerIdsToday: [],
     offspringCount: 0,
   };
 }
@@ -104,10 +120,12 @@ function createHive(id: string, x: number, z: number): ReadonlyHive {
 
 function createSnapshot(options: {
   stepCount?: number;
+  config?: typeof DEFAULT_SIMULATION_CONFIG;
   hives?: readonly ReadonlyHive[];
   flowers?: readonly ReadonlyFlower[];
   bees?: readonly ReadonlyBee[];
 }): SimulationSnapshot {
+  const config = options.config ?? DEFAULT_SIMULATION_CONFIG;
   const hives = new Map<EntityId, ReadonlyHive>();
   for (const h of options.hives ?? []) hives.set(h.id, h);
 
@@ -119,11 +137,8 @@ function createSnapshot(options: {
 
   return {
     seed: 'test-seed',
-    config: DEFAULT_SIMULATION_CONFIG,
-    clock: computeSimulationClock(
-      options.stepCount ?? 0,
-      DEFAULT_SIMULATION_CONFIG,
-    ),
+    config,
+    clock: computeSimulationClock(options.stepCount ?? 0, config),
     hives,
     flowers,
     bees,
@@ -603,5 +618,440 @@ describe('Nocturnal & Resting Bees Presentation', () => {
 
     syncer.dispose();
     expect(syncer.getResourceStats().disposed).toBe(true);
+  });
+});
+
+describe('V2 Selection Indicators (V2-CAM-07 to V2-CAM-09)', () => {
+  it('V2-CAM-07: selected flower shows dispersal ring with configured maxSeedDispersalRadius centred on flower', () => {
+    const customConfig = createSimulationConfig({
+      placement: { maxSeedDispersalRadius: 7.5 },
+    });
+    const syncer = new SceneSynchronizer(customConfig);
+    syncer.sync(
+      createSnapshot({
+        config: customConfig,
+        flowers: [createFlower('flower-disp', 34, 62, 6)],
+      }),
+    );
+
+    syncer.setSelectedEntity({ kind: 'flower', id: 'flower-disp' });
+    expect(syncer.radiusIndicator.mesh.visible).toBe(true);
+    expect(syncer.radiusIndicator.kind).toBe('dispersal');
+    expect(syncer.radiusIndicator.radius).toBeCloseTo(7.5, 6);
+    expect(syncer.radiusIndicator.mesh.scale.x).toBeCloseTo(7.5, 6);
+    expect(syncer.radiusIndicator.mesh.scale.z).toBeCloseTo(7.5, 6);
+    expect(syncer.radiusIndicator.mesh.position.x).toBeCloseTo(34, 6);
+    expect(syncer.radiusIndicator.mesh.position.z).toBeCloseTo(62, 6);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(false);
+
+    syncer.dispose();
+  });
+
+  it('V2-CAM-08: selected bee shows actual detection radius ring following bee and distinct highlight on assigned hive only; resting bee hides external ring but keeps hive highlight', () => {
+    const syncer = new SceneSynchronizer(DEFAULT_SIMULATION_CONFIG);
+    const hive1 = createHive('hive-1', 20, 20);
+    const hive2 = createHive('hive-2', 80, 80);
+    const bee = createBee('bee-det', 35, 40, 0.5, 'searching', {
+      hiveId: 'hive-2',
+      detectionRadius: 8,
+    });
+
+    syncer.sync(
+      createSnapshot({
+        hives: [hive1, hive2],
+        bees: [bee],
+      }),
+    );
+
+    const expectedRadius = getWorldDetectionRadius(8, DEFAULT_SIMULATION_CONFIG);
+    syncer.setSelectedEntity({ kind: 'bee', id: 'bee-det' });
+
+    expect(syncer.radiusIndicator.mesh.visible).toBe(true);
+    expect(syncer.radiusIndicator.kind).toBe('detection');
+    expect(syncer.radiusIndicator.radius).toBeCloseTo(expectedRadius, 6);
+    expect(syncer.radiusIndicator.mesh.position.x).toBeCloseTo(35, 6);
+    expect(syncer.radiusIndicator.mesh.position.z).toBeCloseTo(40, 6);
+
+    // Assigned hive highlight targets hive-2 only, with distinct material from primary selection highlight
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(true);
+    expect(syncer.assignedHiveHighlight.hiveId).toBe('hive-2');
+    expect(syncer.assignedHiveHighlight.mesh.position.x).toBeCloseTo(80, 6);
+    expect(syncer.assignedHiveHighlight.mesh.position.z).toBeCloseTo(80, 6);
+    expect(syncer.assignedHiveHighlight.mesh.material).not.toBe(
+      syncer.selectionHighlight.mesh.material,
+    );
+
+    // Bee moves -> detection ring follows bee position
+    syncer.sync(
+      createSnapshot({
+        hives: [hive1, hive2],
+        bees: [
+          createBee('bee-det', 55, 65, 1.1, 'travelling_to_flower', {
+            hiveId: 'hive-2',
+            detectionRadius: 8,
+          }),
+        ],
+      }),
+    );
+    expect(syncer.radiusIndicator.mesh.position.x).toBeCloseTo(55, 6);
+    expect(syncer.radiusIndicator.mesh.position.z).toBeCloseTo(65, 6);
+
+    // Resting bee -> external detection ring & primary ring hide, hive highlight stays visible
+    syncer.sync(
+      createSnapshot({
+        hives: [hive1, hive2],
+        bees: [
+          createBee('bee-det', 80, 80, 0, 'resting_in_hive', {
+            hiveId: 'hive-2',
+            detectionRadius: 8,
+          }),
+        ],
+      }),
+    );
+    expect(syncer.selectionHighlight.mesh.visible).toBe(false);
+    expect(syncer.radiusIndicator.mesh.visible).toBe(false);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(true);
+    expect(syncer.assignedHiveHighlight.hiveId).toBe('hive-2');
+
+    // Bee wakes at sunrise -> detection ring reappears at new position
+    syncer.sync(
+      createSnapshot({
+        hives: [hive1, hive2],
+        bees: [
+          createBee('bee-det', 78, 76, -0.5, 'searching', {
+            hiveId: 'hive-2',
+            detectionRadius: 8,
+          }),
+        ],
+      }),
+    );
+    expect(syncer.selectionHighlight.mesh.visible).toBe(true);
+    expect(syncer.radiusIndicator.mesh.visible).toBe(true);
+    expect(syncer.radiusIndicator.mesh.position.x).toBeCloseTo(78, 6);
+    expect(syncer.radiusIndicator.mesh.position.z).toBeCloseTo(76, 6);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(true);
+
+    syncer.dispose();
+  });
+
+  it('V2-CAM-09: indicators are non-pickable and clean up on selection clear, change, target death, and reset', () => {
+    const syncer = new SceneSynchronizer(DEFAULT_SIMULATION_CONFIG);
+    const hive = createHive('hive-1', 25, 25);
+    const flower = createFlower('flower-1', 50, 50, 5);
+    const bee = createBee('bee-1', 40, 40, 0, 'searching', {
+      hiveId: 'hive-1',
+      detectionRadius: 6,
+    });
+
+    syncer.sync(createSnapshot({ hives: [hive], flowers: [flower], bees: [bee] }));
+    syncer.setSelectedEntity({ kind: 'bee', id: 'bee-1' });
+
+    // Indicators are NOT in getPickableObjects() and never produce raycast hits even if raycast directly
+    const pickables = syncer.getPickableObjects();
+    expect(pickables).not.toContain(syncer.selectionHighlight.mesh);
+    expect(pickables).not.toContain(syncer.radiusIndicator.mesh);
+    expect(pickables).not.toContain(syncer.assignedHiveHighlight.mesh);
+
+    const raycaster = new THREE.Raycaster(
+      new THREE.Vector3(40, 20, 40),
+      new THREE.Vector3(0, -1, 0),
+    );
+    syncer.scene.updateMatrixWorld(true);
+    const indicatorHits = raycaster.intersectObjects([
+      syncer.selectionHighlight.mesh,
+      syncer.radiusIndicator.mesh,
+      syncer.assignedHiveHighlight.mesh,
+    ]);
+    expect(indicatorHits).toHaveLength(0);
+
+    // Selection change to hive removes bee indicators
+    syncer.setSelectedEntity({ kind: 'hive', id: 'hive-1' });
+    expect(syncer.radiusIndicator.mesh.visible).toBe(false);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(false);
+    expect(syncer.selectionHighlight.mesh.visible).toBe(true);
+
+    // Selection clear hides all indicators
+    syncer.setSelectedEntity(null);
+    expect(syncer.selectionHighlight.mesh.visible).toBe(false);
+    expect(syncer.radiusIndicator.mesh.visible).toBe(false);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(false);
+
+    // Target death removes all indicators
+    syncer.setSelectedEntity({ kind: 'bee', id: 'bee-1' });
+    expect(syncer.radiusIndicator.mesh.visible).toBe(true);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(true);
+    syncer.sync(createSnapshot({ hives: [hive], flowers: [flower], bees: [] }));
+    expect(syncer.selectionHighlight.mesh.visible).toBe(false);
+    expect(syncer.radiusIndicator.mesh.visible).toBe(false);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(false);
+
+    // Reset removes all indicators
+    syncer.setSelectedEntity({ kind: 'flower', id: 'flower-1' });
+    expect(syncer.radiusIndicator.mesh.visible).toBe(true);
+    syncer.reset(createSnapshot({ hives: [hive], flowers: [flower], bees: [] }));
+    expect(syncer.selectionHighlight.mesh.visible).toBe(false);
+    expect(syncer.radiusIndicator.mesh.visible).toBe(false);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(false);
+
+    syncer.dispose();
+  });
+});
+
+describe('V2 Bee Near-Miss Picking & Hover Magnifier Cue (V2-CAM-10, V2-CAM-11)', () => {
+  function createMockPickerElement(width = 800, height = 600) {
+    const listeners = new Map<string, Set<(event: PointerEvent) => void>>();
+    const element = {
+      addEventListener: vi.fn(
+        (type: string, cb: (event: PointerEvent) => void) => {
+          const set = listeners.get(type) ?? new Set();
+          set.add(cb);
+          listeners.set(type, set);
+        },
+      ),
+      removeEventListener: vi.fn(
+        (type: string, cb: (event: PointerEvent) => void) => {
+          listeners.get(type)?.delete(cb);
+        },
+      ),
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        width,
+        height,
+      }),
+    } as unknown as HTMLElement;
+
+    const emit = (type: string, props: Partial<PointerEvent> = {}) => {
+      const event = {
+        button: 0,
+        buttons: 0,
+        clientX: 0,
+        clientY: 0,
+        ...props,
+      } as PointerEvent;
+      for (const cb of listeners.get(type) ?? []) {
+        cb(event);
+      }
+    };
+
+    return { element, listeners, emit };
+  }
+
+  function projectToViewport(
+    obj: THREE.Object3D,
+    camera: THREE.Camera,
+    width: number,
+    height: number,
+  ): { x: number; y: number } {
+    camera.updateMatrixWorld(true);
+    obj.updateWorldMatrix(true, false);
+    const v = new THREE.Vector3().setFromMatrixPosition(obj.matrixWorld).project(camera);
+    return {
+      x: ((v.x + 1) * 0.5) * width,
+      y: ((1 - v.y) * 0.5) * height,
+    };
+  }
+
+  it('V2-CAM-10: near-miss within 16 CSS px selects visible bee and previews on hover; outside 16 px misses and skips hover raycast', () => {
+    expect(DEFAULT_BEE_PICK_TOLERANCE_PX).toBe(16);
+
+    const syncer = new SceneSynchronizer(DEFAULT_SIMULATION_CONFIG);
+    syncer.sync(
+      createSnapshot({
+        bees: [createBee('bee-near', 50, 50, 0, 'searching')],
+      }),
+    );
+
+    const beeObj = syncer.getEntityObject({ kind: 'bee', id: 'bee-near' })!;
+    const camera = new THREE.PerspectiveCamera(45, 800 / 600, 0.1, 300);
+    camera.position.set(50, 35, 85);
+    camera.lookAt(50, 1.5, 50);
+    camera.updateMatrixWorld(true);
+
+    const beeScreen = projectToViewport(beeObj, camera, 800, 600);
+    const { element, listeners, emit } = createMockPickerElement(800, 600);
+
+    const onSelect = vi.fn();
+    const hoverEvents: Array<BeeHoverFallbackState | null> = [];
+    const getPickableSpy = vi.fn(() => syncer.getPickableObjects());
+
+    const picker = new EntityPicker({
+      domElement: element,
+      camera,
+      getPickableObjects: getPickableSpy,
+      getBeeObjects: () => syncer.getBeeObjects(),
+      onSelectEntity: onSelect,
+      onHoverBeeFallback: (state) => hoverEvents.push(state),
+    });
+
+    // Hover 30 px away (outside 16 px) -> no hover cue and full-scene raycast skipped
+    emit('pointermove', { clientX: beeScreen.x + 30, clientY: beeScreen.y });
+    expect(picker.getHoverFallbackState()).toBeNull();
+    expect(getPickableSpy).not.toHaveBeenCalled();
+
+    // Click 30 px away -> selects null
+    emit('pointerdown', { clientX: beeScreen.x + 30, clientY: beeScreen.y });
+    emit('pointerup', { clientX: beeScreen.x + 30, clientY: beeScreen.y });
+    expect(onSelect).toHaveBeenLastCalledWith(null);
+
+    // Hover 12 px away (near-miss within 16 CSS px) -> shows hover magnifier cue
+    emit('pointermove', { clientX: beeScreen.x + 12, clientY: beeScreen.y });
+    const hoverState = picker.getHoverFallbackState();
+    expect(hoverState).not.toBeNull();
+    expect(hoverState?.selection).toEqual({ kind: 'bee', id: 'bee-near' });
+    expect(hoverState?.distancePx).toBeCloseTo(12, 3);
+    expect(hoverEvents.at(-1)?.selection).toEqual({ kind: 'bee', id: 'bee-near' });
+
+    // Click 12 px away -> selects bee-near via fallback
+    emit('pointerdown', { clientX: beeScreen.x + 12, clientY: beeScreen.y });
+    emit('pointerup', { clientX: beeScreen.x + 12, clientY: beeScreen.y });
+    expect(onSelect).toHaveBeenLastCalledWith({ kind: 'bee', id: 'bee-near' });
+
+    // Dispose removes all pointer listeners and clears hover cue
+    picker.dispose();
+    expect(picker.getHoverFallbackState()).toBeNull();
+    expect(listeners.get('pointerdown')?.size ?? 0).toBe(0);
+    expect(listeners.get('pointerup')?.size ?? 0).toBe(0);
+    expect(listeners.get('pointermove')?.size ?? 0).toBe(0);
+    expect(listeners.get('pointerleave')?.size ?? 0).toBe(0);
+    expect(listeners.get('pointercancel')?.size ?? 0).toBe(0);
+
+    syncer.dispose();
+  });
+
+  it('V2-CAM-11: direct hits keep priority, nearest/depth tie-break wins, hidden/offscreen bees are ignored, and drag/exit/movement clear stale hover cues', () => {
+    const syncer = new SceneSynchronizer(DEFAULT_SIMULATION_CONFIG);
+    syncer.sync(
+      createSnapshot({
+        hives: [createHive('hive-direct', 50, 50)],
+        bees: [
+          // Resting bee directly at hive -> hidden, ineligible
+          createBee('bee-hidden', 50, 50, 0, 'resting_in_hive'),
+          // Visible bee near the hive (within 16 px of hive centre)
+          createBee('bee-near-hive', 50.8, 50, 0, 'searching'),
+          // Two bees along the same camera ray (exact screen-space tie -> nearer depth wins)
+          createBee('bee-front', 30, 55, 0, 'searching'),
+          createBee('bee-back', 30, 45, 0, 'searching'),
+          // Offscreen bee behind camera
+          createBee('bee-behind', 50, 95, 0, 'searching'),
+        ],
+      }),
+    );
+
+    const camera = new THREE.PerspectiveCamera(45, 800 / 600, 0.1, 300);
+    camera.position.set(50, 35, 85);
+    camera.lookAt(50, 1.5, 50);
+    camera.updateMatrixWorld(true);
+
+    const hiveObj = syncer.getEntityObject({ kind: 'hive', id: 'hive-direct' })!;
+    const hiveCenter = new THREE.Box3()
+      .setFromObject(hiveObj)
+      .getCenter(new THREE.Vector3());
+    const hiveNdc = hiveCenter.clone().project(camera);
+    const hiveScreenX = ((hiveNdc.x + 1) * 0.5) * 800;
+    const hiveScreenY = ((1 - hiveNdc.y) * 0.5) * 600;
+
+    const { element, emit } = createMockPickerElement(800, 600);
+    const onSelect = vi.fn();
+    const picker = new EntityPicker({
+      domElement: element,
+      camera,
+      getPickableObjects: () => syncer.getPickableObjects(),
+      getBeeObjects: () => syncer.getBeeObjects(),
+      onSelectEntity: onSelect,
+    });
+
+    // 1. Direct hive hit keeps priority over nearby bee AND suppresses near-miss hover cue
+    emit('pointermove', { clientX: hiveScreenX, clientY: hiveScreenY });
+    expect(picker.getHoverFallbackState()).toBeNull();
+    emit('pointerdown', { clientX: hiveScreenX, clientY: hiveScreenY });
+    emit('pointerup', { clientX: hiveScreenX, clientY: hiveScreenY });
+    expect(onSelect).toHaveBeenLastCalledWith({ kind: 'hive', id: 'hive-direct' });
+
+    // 2. Depth tie-break: place two visible bees at identical screen coordinates with different depths
+    const beeFront = syncer.getEntityObject({ kind: 'bee', id: 'bee-front' })!;
+    const beeBack = syncer.getEntityObject({ kind: 'bee', id: 'bee-back' })!;
+    const orthoCam = new THREE.OrthographicCamera(-50, 50, 50, -50, 0.1, 200);
+    orthoCam.position.set(30, 50, 50);
+    orthoCam.lookAt(30, 0, 50);
+    orthoCam.updateMatrixWorld(true);
+    beeFront.position.set(30, 10, 50);
+    beeBack.position.set(30, 2, 50);
+    beeFront.updateMatrixWorld(true);
+    beeBack.updateMatrixWorld(true);
+
+    const tieWinner = findNearestBeeWithinTolerance(
+      405,
+      300,
+      800,
+      600,
+      orthoCam,
+      [beeBack, beeFront],
+      16,
+    );
+    expect(tieWinner?.selection).toEqual({ kind: 'bee', id: 'bee-front' });
+
+    // 3. Hidden resting bee & behind-camera bee are ineligible
+    const hiddenBee = syncer.getEntityObject({ kind: 'bee', id: 'bee-hidden' })!;
+    const behindBee = syncer.getEntityObject({ kind: 'bee', id: 'bee-behind' })!;
+    const hiddenScreen = projectToViewport(hiddenBee, camera, 800, 600);
+    expect(
+      findNearestBeeWithinTolerance(
+        hiddenScreen.x,
+        hiddenScreen.y,
+        800,
+        600,
+        camera,
+        [hiddenBee, behindBee],
+        16,
+      ),
+    ).toBeNull();
+
+    // 4. Hover near bee-near-hive, then drag -> drag clears hover cue and does NOT select
+    const nearBeeObj = syncer.getEntityObject({ kind: 'bee', id: 'bee-near-hive' })!;
+    nearBeeObj.position.set(60, 2, 50);
+    nearBeeObj.updateMatrixWorld(true);
+    const nearBeeScreen = projectToViewport(nearBeeObj, camera, 800, 600);
+
+    emit('pointermove', { clientX: nearBeeScreen.x + 11, clientY: nearBeeScreen.y });
+    expect(picker.getHoverFallbackState()?.selection).toEqual({
+      kind: 'bee',
+      id: 'bee-near-hive',
+    });
+
+    onSelect.mockClear();
+    emit('pointerdown', { clientX: nearBeeScreen.x + 11, clientY: nearBeeScreen.y });
+    expect(picker.getHoverFallbackState()).toBeNull();
+    emit('pointermove', { clientX: nearBeeScreen.x + 40, clientY: nearBeeScreen.y, buttons: 1 });
+    emit('pointerup', { clientX: nearBeeScreen.x + 40, clientY: nearBeeScreen.y });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // 5. Re-evaluation after bee moves away: refreshHover clears stale cue, and click re-evaluates fresh
+    emit('pointermove', { clientX: nearBeeScreen.x + 11, clientY: nearBeeScreen.y });
+    expect(picker.getHoverFallbackState()?.selection).toEqual({
+      kind: 'bee',
+      id: 'bee-near-hive',
+    });
+    nearBeeObj.position.set(10, 2, 10);
+    nearBeeObj.updateMatrixWorld(true);
+    picker.refreshHover();
+    expect(picker.getHoverFallbackState()).toBeNull();
+
+    emit('pointerdown', { clientX: nearBeeScreen.x + 11, clientY: nearBeeScreen.y });
+    emit('pointerup', { clientX: nearBeeScreen.x + 11, clientY: nearBeeScreen.y });
+    expect(onSelect).toHaveBeenLastCalledWith(null);
+
+    // 6. Pointer leave clears hover cue
+    const movedScreen = projectToViewport(nearBeeObj, camera, 800, 600);
+    emit('pointermove', { clientX: movedScreen.x + 10, clientY: movedScreen.y });
+    expect(picker.getHoverFallbackState()?.selection).toEqual({
+      kind: 'bee',
+      id: 'bee-near-hive',
+    });
+    emit('pointerleave');
+    expect(picker.getHoverFallbackState()).toBeNull();
+
+    picker.dispose();
+    syncer.dispose();
   });
 });

@@ -45,6 +45,7 @@ function makeBee(overrides?: Partial<ReadonlyBee>): ReadonlyBee {
     depositedNectarCredit: 0,
     pollenMemory: null,
     lastVisitedFlowerId: null,
+    visitedFlowerIdsToday: [],
     offspringCount: 0,
     ...overrides,
   };

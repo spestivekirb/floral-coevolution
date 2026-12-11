@@ -12,6 +12,10 @@ import type {
 
 export interface CanonicalSimulationState {
   readonly seed: string | number;
+  readonly populationCaps: {
+    readonly maxFlowers: number;
+    readonly maxBees: number;
+  };
   readonly clock: SimulationSnapshot['clock'];
   readonly dailyEvents: SimulationSnapshot['dailyEvents'];
   readonly hives: readonly ReadonlyHive[];
@@ -112,11 +116,16 @@ export function toCanonicalState(
           }
         : null,
       lastVisitedFlowerId: b.lastVisitedFlowerId,
+      visitedFlowerIdsToday: [...b.visitedFlowerIdsToday],
       offspringCount: b.offspringCount,
     }));
 
   const canonical: CanonicalSimulationState = {
     seed: snapshot.seed,
+    populationCaps: {
+      maxFlowers: snapshot.config.population.maxFlowers,
+      maxBees: snapshot.config.population.maxBees,
+    },
     clock: { ...snapshot.clock },
     dailyEvents: { ...snapshot.dailyEvents },
     hives,

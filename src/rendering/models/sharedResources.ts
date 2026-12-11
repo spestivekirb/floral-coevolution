@@ -57,9 +57,13 @@ export class ModelResourcePool {
   readonly hiveBandMaterial: THREE.MeshStandardMaterial;
   readonly hiveEntranceMaterial: THREE.MeshStandardMaterial;
 
-  // Selection highlight shared resources
+  // Selection highlight & indicator shared resources
   readonly selectionRingGeometry: THREE.TorusGeometry;
   readonly selectionRingMaterial: THREE.MeshBasicMaterial;
+  readonly radiusRingGeometry: THREE.TorusGeometry;
+  readonly dispersalRingMaterial: THREE.MeshBasicMaterial;
+  readonly detectionRingMaterial: THREE.MeshBasicMaterial;
+  readonly assignedHiveRingMaterial: THREE.MeshBasicMaterial;
 
   private readonly sharedGeometries: THREE.BufferGeometry[];
   private readonly sharedMaterials: THREE.Material[];
@@ -153,13 +157,33 @@ export class ModelResourcePool {
       metalness: 0.0,
     });
 
-    // Selection highlight
+    // Selection highlight & V2 indicators
     this.selectionRingGeometry = new THREE.TorusGeometry(1, 0.07, 8, 32);
     this.selectionRingGeometry.rotateX(Math.PI / 2);
     this.selectionRingMaterial = new THREE.MeshBasicMaterial({
       color: 0xfff066,
       transparent: true,
       opacity: 0.9,
+    });
+
+    this.radiusRingGeometry = new THREE.TorusGeometry(1, 0.014, 8, 64);
+    this.radiusRingGeometry.rotateX(Math.PI / 2);
+    this.dispersalRingMaterial = new THREE.MeshBasicMaterial({
+      color: 0x5cd675,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    this.detectionRingMaterial = new THREE.MeshBasicMaterial({
+      color: 0x38d9f5,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+    });
+    this.assignedHiveRingMaterial = new THREE.MeshBasicMaterial({
+      color: 0xff8c42,
+      transparent: true,
+      opacity: 0.92,
     });
 
     this.sharedGeometries = [
@@ -176,6 +200,7 @@ export class ModelResourcePool {
       this.hiveCapGeometry,
       this.hiveEntranceGeometry,
       this.selectionRingGeometry,
+      this.radiusRingGeometry,
     ];
 
     this.sharedMaterials = [
@@ -190,6 +215,9 @@ export class ModelResourcePool {
       this.hiveBandMaterial,
       this.hiveEntranceMaterial,
       this.selectionRingMaterial,
+      this.dispersalRingMaterial,
+      this.detectionRingMaterial,
+      this.assignedHiveRingMaterial,
     ];
   }
 

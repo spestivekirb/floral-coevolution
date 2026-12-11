@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createSimulationConfig } from '../../../src/shared/config.ts';
 import { distance2D, getFlowerRadius } from '../../../src/shared/math.ts';
 import type { FlowerGenome, Vec2 } from '../../../src/shared/types.ts';
 import {
@@ -694,12 +695,123 @@ describe('Pollination, flower reproduction, and visit order (ECO-41 through ECO-
       'offspring-genome',
       'roll:0.50',
     ]);
-    // Step 4: memory replaced and lastVisitedFlowerId updated
+    // Step 4: memory replaced, lastVisitedFlowerId updated, and visitedFlowerIdsToday recorded
+    expect(result.duplicateSkipped).toBe(false);
     expect(bee.pollenMemory?.flowerId).toBe('f-recv');
     expect(bee.pollenMemory?.hasPollen).toBe(true);
     expect(bee.lastVisitedFlowerId).toBe('f-recv');
+    expect(bee.visitedFlowerIdsToday.has('f-recv')).toBe(true);
     // Step 5: return threshold evaluated -> returning_to_hive
     expect(result.returnedToHive).toBe(true);
     expect(bee.state).toBe('returning_to_hive');
+  });
+
+  it('handles global flower cap rejections distinctly without incrementing flowerReproductionSpaceFailures', () => {
+    const config = createSimulationConfig({
+      population: { maxFlowers: 2 },
+    });
+    const receiver = makeFlower('f-recv', {
+      position: { x: 50, z: 50 },
+      genome: makeFlowerGenome({ reproductiveInvestment: 0.8 }),
+    });
+    const bee1 = makeBee('bee-1', 'hive-1', {
+      position: { x: 50, z: 50 },
+      state: 'handling_flower',
+      targetFlowerId: receiver.id,
+      handlingRemaining: 0.05,
+      pollenMemory: {
+        flowerId: 'f-donor-1',
+        flowerGenome: makeFlowerGenome(),
+        hasPollen: true,
+      },
+    });
+    const bee2 = makeBee('bee-2', 'hive-1', {
+      position: { x: 50, z: 50 },
+      state: 'handling_flower',
+      targetFlowerId: receiver.id,
+      handlingRemaining: 0.05,
+      pollenMemory: {
+        flowerId: 'f-donor-2',
+        flowerGenome: makeFlowerGenome(),
+        hasPollen: true,
+      },
+    });
+
+    const world = makeWorldState({
+      config,
+      flowers: [receiver], // 1 living flower; maxFlowers = 2 -> room for exactly 1 pending birth
+      bees: [bee1, bee2],
+    });
+    const harness = makeMockStepContext({
+      world,
+      rng: createControlledRng({ defaultBool: true }),
+    });
+    const delegate = createEcologyStepDelegate(makeMockGenetics());
+
+    delegate.updateBeesAndInteractions(harness.ctx);
+
+    // First birth queued (reserving global slot 2/2); second rejected by cap without space failure!
+    expect(harness.pendingFlowerBirths).toHaveLength(1);
+    expect(receiver.offspringCount).toBe(1);
+    expect(world.dailyEvents.successfulPollinations).toBe(1);
+    expect(world.dailyEvents.flowerReproductionSpaceFailures).toBe(0);
+
+    // Direct check when at cap even with allowSpace: false -> still 'population_cap', NOT 'no_space'
+    const cappedBee = makeBee('bee-3', 'hive-1', {
+      pollenMemory: {
+        flowerId: 'f-donor-3',
+        flowerGenome: makeFlowerGenome(),
+        hasPollen: true,
+      },
+    });
+    const cappedWorld = makeWorldState({
+      config: createSimulationConfig({ population: { maxFlowers: 1 } }),
+      flowers: [receiver],
+      bees: [cappedBee],
+    });
+    let findSpaceCalled = false;
+    const cappedHarness = makeMockStepContext({
+      world: cappedWorld,
+      rng: createControlledRng({ defaultBool: true }),
+      allowSpace: false,
+      findFlowerOffspringPosition: () => {
+        findSpaceCalled = true;
+        return null;
+      },
+    });
+    const capResult = attemptFlowerReproduction(
+      cappedBee,
+      receiver,
+      cappedHarness.ctx,
+      makeMockGenetics(),
+    );
+    expect(capResult.attempted).toBe(true);
+    expect(capResult.succeeded).toBe(false);
+    expect(capResult.spaceFailed).toBe(false);
+    expect(capResult.reason).toBe('population_cap');
+    expect(findSpaceCalled).toBe(false);
+    expect(cappedWorld.dailyEvents.flowerReproductionSpaceFailures).toBe(0);
+
+    // Defensive check: if queueFlowerBirth itself returns 'population_cap', space failure stays 0
+    const defensiveWorld = makeWorldState({
+      flowers: [receiver],
+      bees: [cappedBee],
+    });
+    const defensiveHarness = makeMockStepContext({
+      world: defensiveWorld,
+      rng: createControlledRng({ defaultBool: true }),
+      canAdmitFlowerBirth: () => true,
+      queueFlowerBirth: () => 'population_cap',
+    });
+    const defensiveResult = attemptFlowerReproduction(
+      cappedBee,
+      receiver,
+      defensiveHarness.ctx,
+      makeMockGenetics(),
+    );
+    expect(defensiveResult.succeeded).toBe(false);
+    expect(defensiveResult.spaceFailed).toBe(false);
+    expect(defensiveResult.reason).toBe('population_cap');
+    expect(defensiveWorld.dailyEvents.flowerReproductionSpaceFailures).toBe(0);
   });
 });

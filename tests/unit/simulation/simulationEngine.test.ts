@@ -6,8 +6,9 @@ import {
   isWithinField,
 } from '../../../src/shared/math.ts';
 import type {
-  Bee,
+  BeeBirthQueueOutcome,
   Flower,
+  FlowerBirthQueueOutcome,
   Hive,
   SimulationSnapshot,
   Vec2,
@@ -405,7 +406,7 @@ describe('simulation clock, day phases, midnight/sunrise boundaries, and reset (
         if (ctx.world.clock.stepCount === 1) {
           expect(
             ctx.queueFlowerBirth(makeValidFlowerGenome(), { x: 50, z: 50 }),
-          ).toBe(true);
+          ).toBe('queued');
         }
       },
     };
@@ -434,36 +435,59 @@ describe('simulation clock, day phases, midnight/sunrise boundaries, and reset (
     expect(newFlowerIds).toEqual(['flower-2']);
   });
 
-  it('TEST_PLAN §7.3: transitions lighting phases at exact boundaries (10s, 80s, 90s, 120s)', () => {
+  it('TEST_PLAN §7.3 & §20.3: transitions lighting phases at exact V2 boundaries (15s, 75s, 90s, 105s, 120s) with midnight-based display time', () => {
     const engine = createSimulationEngine({}, { seed: 5 });
 
-    // Dawn: [0, 10) -> steps 0..199
+    // Dawn: [0, 15) -> steps 0..299, starts at Day 1, 00:15 (timeSinceMidnight = 15s)
     expect(engine.getSnapshot().clock.phase).toBe('dawn');
-    engine.stepMany(199); // 9.95s
+    expect(engine.getSnapshot().clock.biologicalDay).toBe(1);
+    expect(engine.getSnapshot().clock.timeSinceMidnight).toBeCloseTo(15, 10);
+    engine.stepMany(299); // 14.95s
     expect(engine.getSnapshot().clock.phase).toBe('dawn');
+    expect(engine.getSnapshot().clock.timeSinceMidnight).toBeCloseTo(29.95, 10);
 
-    // Daylight: [10, 80) -> steps 200..1599
-    engine.step(); // step 200 = 10.0s
+    // Daylight: [15, 75) -> steps 300..1499
+    engine.step(); // step 300 = 15.0s (00:30)
     expect(engine.getSnapshot().clock.phase).toBe('daylight');
-    engine.stepMany(1399); // step 1599 = 79.95s
+    expect(engine.getSnapshot().clock.timeSinceMidnight).toBeCloseTo(30, 10);
+    engine.stepMany(1199); // step 1499 = 74.95s
     expect(engine.getSnapshot().clock.phase).toBe('daylight');
 
-    // Sunset: [80, 90) -> steps 1600..1799
-    engine.step(); // step 1600 = 80.0s
+    // Sunset: [75, 90) -> steps 1500..1799
+    engine.step(); // step 1500 = 75.0s (01:30)
     expect(engine.getSnapshot().clock.phase).toBe('sunset');
-    engine.stepMany(199); // step 1799 = 89.95s
+    expect(engine.getSnapshot().clock.timeSinceMidnight).toBeCloseTo(90, 10);
+    engine.stepMany(299); // step 1799 = 89.95s
     expect(engine.getSnapshot().clock.phase).toBe('sunset');
 
-    // Night: [90, 120) -> steps 1800..2399
-    engine.step(); // step 1800 = 90.0s
+    // Night (pre-midnight): [90, 105) -> steps 1800..2099
+    engine.step(); // step 1800 = 90.0s (01:45)
     expect(engine.getSnapshot().clock.phase).toBe('night');
-    engine.stepMany(599); // step 2399 = 119.95s
-    expect(engine.getSnapshot().clock.phase).toBe('night');
+    expect(engine.getSnapshot().clock.isDark).toBe(true);
+    expect(engine.getSnapshot().clock.isPostMidnightNight).toBe(false);
+    expect(engine.getSnapshot().clock.timeSinceMidnight).toBeCloseTo(105, 10);
+    engine.stepMany(299); // step 2099 = 104.95s (01:59)
+    expect(engine.getSnapshot().clock.biologicalDay).toBe(1);
+    expect(engine.getSnapshot().clock.timeSinceMidnight).toBeCloseTo(119.95, 10);
 
-    // Next day Dawn: step 2400 = 120.0s (timeOfDay = 0)
+    // Night (post-midnight): [105, 120) -> steps 2100..2399
+    engine.step(); // step 2100 = 105.0s (Day 2, 00:00)
+    expect(engine.getSnapshot().clock.biologicalDay).toBe(2);
+    expect(engine.getSnapshot().clock.day).toBe(1);
+    expect(engine.getSnapshot().clock.phase).toBe('night');
+    expect(engine.getSnapshot().clock.isDark).toBe(true);
+    expect(engine.getSnapshot().clock.isPostMidnightNight).toBe(true);
+    expect(engine.getSnapshot().clock.timeSinceMidnight).toBe(0);
+    engine.stepMany(299); // step 2399 = 119.95s (00:14)
+    expect(engine.getSnapshot().clock.phase).toBe('night');
+    expect(engine.getSnapshot().clock.timeSinceMidnight).toBeCloseTo(14.95, 10);
+
+    // Next day Dawn: step 2400 = 120.0s (Day 2, 00:15 without biologicalDay increment or wrap)
     engine.step();
     expect(engine.getSnapshot().clock.day).toBe(2);
+    expect(engine.getSnapshot().clock.biologicalDay).toBe(2);
     expect(engine.getSnapshot().clock.phase).toBe('dawn');
+    expect(engine.getSnapshot().clock.timeSinceMidnight).toBeCloseTo(15, 10);
   });
 
   it('SIM-17: stepMany(N) is identical to N individual step() calls and rejects invalid counts', () => {
@@ -560,8 +584,8 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
           // Queue a newborn bee during darkness; it must NOT yet be in world.bees until Stage 7
           const countBefore = ctx.world.bees.size;
           const firstHiveId = ctx.world.hives.keys().next().value!;
-          const queued = ctx.queueBeeBirth(firstHiveId, makeValidBeeGenome());
-          expect(queued).toBe(true);
+          const outcome = ctx.queueBeeBirth(firstHiveId, makeValidBeeGenome());
+          expect(outcome).toBe('queued');
           expect(ctx.world.bees.size).toBe(countBefore);
         }
       },
@@ -633,7 +657,7 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
         // Step 500 = 25s (daylight, isDark === false)
         // Step 1800 = 90s (night, isDark === true)
         if (ctx.world.clock.stepCount === 500 || ctx.world.clock.stepCount === 1800) {
-          expect(ctx.queueBeeBirth(hiveId, makeValidBeeGenome())).toBe(true);
+          expect(ctx.queueBeeBirth(hiveId, makeValidBeeGenome())).toBe('queued');
         }
       },
     };
@@ -672,8 +696,8 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
   });
 
   it('SIM-33: prevents overlapping simultaneous flower births within the same step', () => {
-    let secondQueuedSameSpot = true;
-    let nonOverlappingQueued = false;
+    let secondOutcome: FlowerBirthQueueOutcome = 'queued';
+    let nonOverlappingOutcome: FlowerBirthQueueOutcome = 'invalid_position';
 
     const ecology: EcologyStepDelegate = {
       processExpiredLifespans() {},
@@ -685,9 +709,9 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
         if (ctx.world.clock.stepCount !== 1) return;
         const genome = makeValidFlowerGenome({ petalSize: 5 });
         const spot: Vec2 = { x: 50, z: 50 };
-        expect(ctx.queueFlowerBirth(genome, spot)).toBe(true);
-        // Same or overlapping spot in same step MUST be rejected
-        secondQueuedSameSpot = ctx.queueFlowerBirth(genome, { x: 50.5, z: 50 });
+        expect(ctx.queueFlowerBirth(genome, spot)).toBe('queued');
+        // Same or overlapping spot in same step MUST be rejected as invalid_position
+        secondOutcome = ctx.queueFlowerBirth(genome, { x: 50.5, z: 50 });
 
         // Using ctx.findFlowerOffspringPosition MUST find a non-overlapping spot around pending birth
         const alt = ctx.findFlowerOffspringPosition(spot, 5);
@@ -695,7 +719,7 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
         expect(distance2D(spot, alt!)).toBeGreaterThanOrEqual(
           getMinimumFlowerSpacing(5, 5) - 1e-9,
         );
-        nonOverlappingQueued = ctx.queueFlowerBirth(genome, alt!);
+        nonOverlappingOutcome = ctx.queueFlowerBirth(genome, alt!);
       },
     };
 
@@ -710,8 +734,8 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
     );
 
     engine.step();
-    expect(secondQueuedSameSpot).toBe(false);
-    expect(nonOverlappingQueued).toBe(true);
+    expect(secondOutcome).toBe('invalid_position');
+    expect(nonOverlappingOutcome).toBe('queued');
 
     const snap = engine.getSnapshot();
     expect(snap.flowers.size).toBe(2);
@@ -719,7 +743,7 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
   });
 
   it('enforces hive living and daily birth limits across simultaneous pending bee births without double-counting', () => {
-    const observedResults: boolean[] = [];
+    const observedResults: BeeBirthQueueOutcome[] = [];
     let effectivePopDuringStep = 0;
     let effectiveDailyDuringStep = 0;
 
@@ -759,7 +783,11 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
     );
 
     engine.step();
-    expect(observedResults).toEqual([true, true, false]);
+    expect(observedResults).toEqual([
+      'queued',
+      'queued',
+      'hive_daily_birth_limit',
+    ]);
     expect(effectivePopDuringStep).toBe(4);
     expect(effectiveDailyDuringStep).toBe(2);
 
@@ -771,7 +799,7 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
   });
 
   it('enforces maxBeesPerHive living cap across simultaneous pending births', () => {
-    const results: boolean[] = [];
+    const results: BeeBirthQueueOutcome[] = [];
 
     const ecology: EcologyStepDelegate = {
       processExpiredLifespans() {},
@@ -805,7 +833,7 @@ describe('8-stage orchestration, lifecycle queues, stationary entities, and dead
     );
 
     engine.step();
-    expect(results).toEqual([true, false]);
+    expect(results).toEqual(['queued', 'hive_population_limit']);
     expect(engine.getSnapshot().bees.size).toBe(5);
   });
 
@@ -920,10 +948,12 @@ describe('read-only snapshot protection (FND-11)', () => {
 
     // Snapshot maps reject mutation
     expect(snap.bees instanceof Map).toBe(true);
-    expect(() => (snap.bees as Map<string, Bee>).clear()).toThrow(TypeError);
-    expect(() => (snap.bees as Map<string, Bee>).delete(firstBeeId)).toThrow(
-      TypeError,
-    );
+    expect(() =>
+      (snap.bees as unknown as Map<string, unknown>).clear(),
+    ).toThrow(TypeError);
+    expect(() =>
+      (snap.bees as unknown as Map<string, unknown>).delete(firstBeeId),
+    ).toThrow(TypeError);
     expect(() => (snap.flowers as Map<string, Flower>).clear()).toThrow(
       TypeError,
     );
@@ -952,7 +982,7 @@ describe('read-only snapshot protection (FND-11)', () => {
     // Entities from snapshot and direct lookup helpers are deeply frozen
     const beeView = engine.getBeeById(firstBeeId)!;
     expect(() => {
-      (beeView as Bee).carriedNectar = 999;
+      (beeView as { carriedNectar: number }).carriedNectar = 999;
     }).toThrow(TypeError);
     expect(() => {
       (beeView.position as { x: number }).x = -50;
@@ -996,5 +1026,314 @@ describe('read-only snapshot protection (FND-11)', () => {
     expect(freshSnap.flowers.get(firstFlowerId)!.remainingNectarVisits).toBe(
       DEFAULT_SIMULATION_CONFIG.nectar.dailyNectarVisitsPerFlower,
     );
+  });
+
+  it('exposes Bee.visitedFlowerIdsToday as a frozen insertion-ordered readonly array in snapshots', () => {
+    const ecology: EcologyStepDelegate = {
+      processExpiredLifespans() {},
+      processDailyBoundary(_ctx, capture) {
+        capture();
+      },
+      processSunrise() {},
+      updateBeesAndInteractions(ctx) {
+        const bee = Array.from(ctx.world.bees.values())[0];
+        if (!bee) return;
+        if (ctx.world.clock.stepCount === 1) {
+          bee.visitedFlowerIdsToday.add('flower-9');
+          bee.visitedFlowerIdsToday.add('flower-2');
+          bee.visitedFlowerIdsToday.add('flower-9');
+        } else if (ctx.world.clock.stepCount === 2) {
+          bee.visitedFlowerIdsToday.add('flower-5');
+        }
+      },
+    };
+
+    const engine = createSimulationEngine(
+      { genetics: createTestGeneticsProvider(), ecology },
+      {
+        seed: 61,
+        config: {
+          population: {
+            hiveCount: 1,
+            initialBeesPerHive: 1,
+            initialFlowerPatches: 0,
+          },
+        },
+      },
+    );
+
+    engine.step();
+    const snap1 = engine.getSnapshot();
+    const beeSnap1 = Array.from(snap1.bees.values())[0]!;
+    expect(Array.isArray(beeSnap1.visitedFlowerIdsToday)).toBe(true);
+    expect(Object.isFrozen(beeSnap1.visitedFlowerIdsToday)).toBe(true);
+    expect(beeSnap1.visitedFlowerIdsToday).toEqual(['flower-9', 'flower-2']);
+    expect(() => {
+      (beeSnap1.visitedFlowerIdsToday as string[]).push('flower-99');
+    }).toThrow(TypeError);
+
+    engine.step();
+    const snap2 = engine.getSnapshot();
+    const beeSnap2 = Array.from(snap2.bees.values())[0]!;
+    expect(beeSnap2.visitedFlowerIdsToday).toEqual([
+      'flower-9',
+      'flower-2',
+      'flower-5',
+    ]);
+    // Previous snapshot remains isolated from subsequent mutations
+    expect(beeSnap1.visitedFlowerIdsToday).toEqual(['flower-9', 'flower-2']);
+  });
+});
+
+describe('global flower and bee population caps (DESIGN §9.1, TEST_PLAN §20.4)', () => {
+  it('caps initial flower patches with partial final patch and distributes initial bees evenly across hives while excluding hives from caps', () => {
+    // Low flower cap = 5 (one full patch of 3 + one partial patch of 2) and cap = 1 for bees across 3 hives
+    const engineLow = createSimulationEngine(
+      { genetics: createTestGeneticsProvider() },
+      {
+        seed: 101,
+        config: {
+          population: { maxFlowers: 5, maxBees: 1 },
+        },
+      },
+    );
+    const snapLow = engineLow.getSnapshot();
+    expect(snapLow.hives.size).toBe(3);
+    expect(snapLow.flowers.size).toBe(5);
+    expect(snapLow.bees.size).toBe(1);
+
+    // Patch 0 has 3 identical flowers; partial patch 1 has 2 identical flowers
+    const flowers = Array.from(snapLow.flowers.values());
+    expect(flowers[1]!.genome).toEqual(flowers[0]!.genome);
+    expect(flowers[2]!.genome).toEqual(flowers[0]!.genome);
+    expect(flowers[4]!.genome).toEqual(flowers[3]!.genome);
+
+    // Hive worker counts: [1, 0, 0]
+    const hiveIdsLow = Array.from(snapLow.hives.keys());
+    const countsLow = hiveIdsLow.map(
+      (id) =>
+        Array.from(snapLow.bees.values()).filter((b) => b.hiveId === id).length,
+    );
+    expect(countsLow).toEqual([1, 0, 0]);
+
+    // Low flower cap = 1 and bee cap = 5 across 3 hives -> [2, 2, 1]
+    const engineFive = createSimulationEngine(
+      { genetics: createTestGeneticsProvider() },
+      {
+        seed: 101,
+        config: {
+          population: { maxFlowers: 1, maxBees: 5 },
+        },
+      },
+    );
+    const snapFive = engineFive.getSnapshot();
+    expect(snapFive.hives.size).toBe(3);
+    expect(snapFive.flowers.size).toBe(1);
+    expect(snapFive.bees.size).toBe(5);
+    const countsFive = Array.from(snapFive.hives.keys()).map(
+      (id) =>
+        Array.from(snapFive.bees.values()).filter((b) => b.hiveId === id).length,
+    );
+    expect(countsFive).toEqual([2, 2, 1]);
+
+    // Same seed reproduces identical capped initialization
+    const engineFiveRepeat = createSimulationEngine(
+      { genetics: createTestGeneticsProvider() },
+      {
+        seed: 101,
+        config: {
+          population: { maxFlowers: 1, maxBees: 5 },
+        },
+      },
+    );
+    expect(serializeSnapshot(engineFive.getSnapshot())).toBe(
+      serializeSnapshot(engineFiveRepeat.getSnapshot()),
+    );
+  });
+
+  it('enforces global flower and bee caps across same-step pending births with distinct outcomes', () => {
+    const flowerOutcomes: FlowerBirthQueueOutcome[] = [];
+    const beeOutcomes: BeeBirthQueueOutcome[] = [];
+    let effectiveFlowersBefore = 0;
+    let effectiveFlowersAfter = 0;
+    let canAdmitFlowerAfter = true;
+    let effectiveBeesBefore = 0;
+    let effectiveBeesAfter = 0;
+    let canAdmitBeeAfter = true;
+
+    const ecology: EcologyStepDelegate = {
+      processExpiredLifespans() {},
+      processDailyBoundary(_ctx, capture) {
+        capture();
+      },
+      processSunrise() {},
+      updateBeesAndInteractions(ctx) {
+        if (ctx.world.clock.stepCount !== 1) return;
+        const hiveIds = Array.from(ctx.world.hives.keys());
+        const hiveA = hiveIds[0]!;
+        const hiveB = hiveIds[1]!;
+
+        // Flowers: 1 living, maxFlowers = 2 -> first queues, second rejects as population_cap (even on overlapping spot)
+        effectiveFlowersBefore = ctx.getEffectiveFlowerPopulation();
+        expect(ctx.canAdmitFlowerBirth()).toBe(true);
+        flowerOutcomes.push(
+          ctx.queueFlowerBirth(makeValidFlowerGenome(), { x: 50, z: 50 }),
+        );
+        effectiveFlowersAfter = ctx.getEffectiveFlowerPopulation();
+        canAdmitFlowerAfter = ctx.canAdmitFlowerBirth();
+        flowerOutcomes.push(
+          ctx.queueFlowerBirth(makeValidFlowerGenome(), { x: 70, z: 70 }),
+        );
+        flowerOutcomes.push(
+          ctx.queueFlowerBirth(makeValidFlowerGenome(), { x: 50, z: 50 }),
+        );
+
+        // Bees: 2 living across 2 hives, maxBees = 3, maxBeesPerHive = 50, maxDailyBirthsPerHive = 20
+        // First birth at hiveA reserves global capacity; second birth at hiveB must hit global_population_cap
+        effectiveBeesBefore = ctx.getEffectiveBeePopulation();
+        expect(ctx.canAdmitBeeBirth(hiveA)).toBe(true);
+        expect(ctx.canAdmitBeeBirth(hiveB)).toBe(true);
+        beeOutcomes.push(ctx.queueBeeBirth(hiveA, makeValidBeeGenome()));
+        effectiveBeesAfter = ctx.getEffectiveBeePopulation();
+        canAdmitBeeAfter = ctx.canAdmitBeeBirth(hiveB);
+        beeOutcomes.push(ctx.queueBeeBirth(hiveB, makeValidBeeGenome()));
+        beeOutcomes.push(ctx.queueBeeBirth('missing-hive', makeValidBeeGenome()));
+      },
+    };
+
+    const engine = createSimulationEngine(
+      { genetics: createTestGeneticsProvider(), ecology },
+      {
+        seed: 202,
+        config: {
+          population: {
+            initialFlowerPatches: 1,
+            flowersPerInitialPatch: 1,
+            hiveCount: 2,
+            initialBeesPerHive: 1,
+            maxBeesPerHive: 50,
+            maxDailyBirthsPerHive: 20,
+            maxFlowers: 2,
+            maxBees: 3,
+          },
+        },
+      },
+    );
+
+    engine.step();
+
+    expect(effectiveFlowersBefore).toBe(1);
+    expect(effectiveFlowersAfter).toBe(2);
+    expect(canAdmitFlowerAfter).toBe(false);
+    expect(flowerOutcomes).toEqual([
+      'queued',
+      'population_cap',
+      'population_cap',
+    ]);
+
+    expect(effectiveBeesBefore).toBe(2);
+    expect(effectiveBeesAfter).toBe(3);
+    expect(canAdmitBeeAfter).toBe(false);
+    expect(beeOutcomes).toEqual([
+      'queued',
+      'global_population_cap',
+      'missing_hive',
+    ]);
+
+    const snap = engine.getSnapshot();
+    expect(snap.flowers.size).toBe(2);
+    expect(snap.bees.size).toBe(3);
+  });
+
+  it('supports live cap updates without killing existing organisms, rejects invalid values atomically, and persists across reset', () => {
+    let attemptedFlowerOutcome: FlowerBirthQueueOutcome | null = null;
+    let attemptedBeeOutcome: BeeBirthQueueOutcome | null = null;
+    let tryBirths = false;
+
+    const ecology: EcologyStepDelegate = {
+      processExpiredLifespans() {},
+      processDailyBoundary(_ctx, capture) {
+        capture();
+      },
+      processSunrise() {},
+      updateBeesAndInteractions(ctx) {
+        if (!tryBirths) return;
+        const hiveId = ctx.world.hives.keys().next().value!;
+        attemptedFlowerOutcome = ctx.queueFlowerBirth(
+          makeValidFlowerGenome(),
+          { x: 50, z: 50 },
+        );
+        attemptedBeeOutcome = ctx.queueBeeBirth(hiveId, makeValidBeeGenome());
+      },
+    };
+
+    const engine = createSimulationEngine(
+      { genetics: createTestGeneticsProvider(), ecology },
+      { seed: 303 },
+    );
+
+    expect(engine.getPopulationCaps()).toEqual({ maxFlowers: 2000, maxBees: 2000 });
+    expect(engine.getSnapshot().flowers.size).toBe(60);
+    expect(engine.getSnapshot().bees.size).toBe(45);
+
+    // Reject invalid cap updates without mutating active limits (including atomic partial failure)
+    expect(engine.setPopulationCaps({})).toBe(false);
+    expect(engine.setPopulationCaps({ maxFlowers: 0 })).toBe(false);
+    expect(engine.setPopulationCaps({ maxFlowers: -5 })).toBe(false);
+    expect(engine.setPopulationCaps({ maxFlowers: 2001 })).toBe(false);
+    expect(engine.setPopulationCaps({ maxFlowers: 10.5 })).toBe(false);
+    expect(engine.setPopulationCaps({ maxBees: Number.NaN })).toBe(false);
+    expect(engine.setPopulationCaps({ maxBees: Number.POSITIVE_INFINITY })).toBe(
+      false,
+    );
+    expect(engine.setPopulationCaps({ maxFlowers: 100, maxBees: 2001 })).toBe(
+      false,
+    );
+    expect(engine.getPopulationCaps()).toEqual({ maxFlowers: 2000, maxBees: 2000 });
+
+    // Lower maxFlowers below current 60 without killing existing flowers or affecting maxBees
+    expect(engine.setPopulationCaps({ maxFlowers: 10 })).toBe(true);
+    expect(engine.getPopulationCaps()).toEqual({ maxFlowers: 10, maxBees: 2000 });
+    expect(engine.getSnapshot().config.population.maxFlowers).toBe(10);
+    expect(engine.getSnapshot().config.population.maxBees).toBe(2000);
+    expect(engine.getSnapshot().flowers.size).toBe(60);
+    expect(engine.getSnapshot().bees.size).toBe(45);
+
+    // Lower maxBees below current 45 without killing existing bees
+    expect(engine.setPopulationCaps({ maxBees: 10 })).toBe(true);
+    expect(engine.getSnapshot().bees.size).toBe(45);
+
+    // While live counts exceed caps, births are rejected (not queued/deferred)
+    tryBirths = true;
+    engine.step();
+    expect(attemptedFlowerOutcome).toBe('population_cap');
+    expect(attemptedBeeOutcome).toBe('global_population_cap');
+    expect(engine.getSnapshot().flowers.size).toBe(60);
+    expect(engine.getSnapshot().bees.size).toBe(45);
+
+    // Raising caps permits future births without replaying earlier blocked attempts
+    tryBirths = false;
+    expect(engine.setPopulationCaps({ maxFlowers: 100, maxBees: 100 })).toBe(true);
+    engine.step();
+    expect(engine.getSnapshot().flowers.size).toBe(60);
+    expect(engine.getSnapshot().bees.size).toBe(45);
+
+    tryBirths = true;
+    engine.step();
+    expect(attemptedFlowerOutcome).toBe('queued');
+    expect(attemptedBeeOutcome).toBe('queued');
+    expect(engine.getSnapshot().flowers.size).toBe(61);
+    expect(engine.getSnapshot().bees.size).toBe(46);
+
+    // Active live caps persist across reset() and cap initial populations on restart
+    tryBirths = false;
+    expect(engine.setPopulationCaps({ maxFlowers: 7, maxBees: 8 })).toBe(true);
+    engine.reset();
+    const afterReset = engine.getSnapshot();
+    expect(afterReset.config.population.maxFlowers).toBe(7);
+    expect(afterReset.config.population.maxBees).toBe(8);
+    expect(afterReset.flowers.size).toBe(7);
+    expect(afterReset.bees.size).toBe(8);
+    expect(afterReset.hives.size).toBe(3);
   });
 });

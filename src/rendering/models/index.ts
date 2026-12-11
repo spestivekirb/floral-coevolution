@@ -14,4 +14,9 @@ export {
   type HorizontalFootprintMeasurement,
 } from './flowerModel.ts';
 export { createHiveModel } from './hiveModel.ts';
-export { SelectionHighlight } from './selectionHighlight.ts';
+export {
+  AssignedHiveHighlight,
+  RadiusIndicator,
+  SelectionHighlight,
+  type RadiusIndicatorKind,
+} from './selectionHighlight.ts';

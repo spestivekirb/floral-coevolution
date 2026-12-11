@@ -78,15 +78,15 @@ describe('Terrain (REN-08)', () => {
 describe('Day/Night Lighting (REN-13)', () => {
   it('derives phase strictly from timeOfDay across dawn, daylight, sunset and night', () => {
     expect(computeLightingState(0).phase).toBe('dawn');
-    expect(computeLightingState(5).phase).toBe('dawn');
-    expect(computeLightingState(9.99).phase).toBe('dawn');
+    expect(computeLightingState(7.5).phase).toBe('dawn');
+    expect(computeLightingState(14.99).phase).toBe('dawn');
 
-    expect(computeLightingState(10).phase).toBe('daylight');
+    expect(computeLightingState(15).phase).toBe('daylight');
     expect(computeLightingState(45).phase).toBe('daylight');
-    expect(computeLightingState(79.99).phase).toBe('daylight');
+    expect(computeLightingState(74.99).phase).toBe('daylight');
 
-    expect(computeLightingState(80).phase).toBe('sunset');
-    expect(computeLightingState(85).phase).toBe('sunset');
+    expect(computeLightingState(75).phase).toBe('sunset');
+    expect(computeLightingState(82.5).phase).toBe('sunset');
     expect(computeLightingState(89.99).phase).toBe('sunset');
 
     expect(computeLightingState(90).phase).toBe('night');
@@ -96,11 +96,11 @@ describe('Day/Night Lighting (REN-13)', () => {
 
   it('transitions smoothly at phase boundaries and is brighter in daylight than at night', () => {
     const dawnStart = computeLightingState(0);
-    const dawnMid = computeLightingState(5);
-    const dayStart = computeLightingState(10);
+    const dawnMid = computeLightingState(7.5);
+    const dayStart = computeLightingState(15);
     const midday = computeLightingState(45);
-    const sunsetStart = computeLightingState(80);
-    const sunsetMid = computeLightingState(85);
+    const sunsetStart = computeLightingState(75);
+    const sunsetMid = computeLightingState(82.5);
     const nightStart = computeLightingState(90);
     const nightEnd = computeLightingState(119.999);
 
@@ -140,5 +140,39 @@ describe('Day/Night Lighting (REN-13)', () => {
     expect(scene.children.length).toBe(0);
     expect(scene.background).toBeNull();
     expect(scene.fog).toBeNull();
+  });
+
+  it('uses cool moonlit night lighting that stays readable yet clearly darker than daylight', () => {
+    const night = computeLightingState(105, DEFAULT_SIMULATION_CONFIG);
+    const day = computeLightingState(45, DEFAULT_SIMULATION_CONFIG);
+
+    const rgb = (hex: number) => ({
+      r: (hex >> 16) & 0xff,
+      g: (hex >> 8) & 0xff,
+      b: hex & 0xff,
+    });
+    const luma = (hex: number) => {
+      const { r, g, b } = rgb(hex);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+
+    // Cool dark sky (blue channel dominates, clearly darker than daylight sky)
+    const nightSky = rgb(night.skyColor);
+    expect(nightSky.b).toBeGreaterThan(nightSky.g);
+    expect(nightSky.g).toBeGreaterThan(nightSky.r);
+    expect(luma(night.skyColor)).toBeLessThan(luma(day.skyColor) * 0.4);
+
+    // Cool soft moonlight (blue channel dominates directional & ambient, readable intensities)
+    const moonColor = rgb(night.sunColor);
+    expect(moonColor.b).toBeGreaterThanOrEqual(moonColor.g);
+    expect(moonColor.g).toBeGreaterThan(moonColor.r);
+    expect(night.sunIntensity).toBeGreaterThanOrEqual(0.5);
+    expect(night.ambientIntensity).toBeGreaterThanOrEqual(0.4);
+    expect(night.hemisphereIntensity).toBeGreaterThanOrEqual(0.5);
+
+    // Night remains strictly darker than daylight across every light source
+    expect(night.sunIntensity).toBeLessThan(day.sunIntensity);
+    expect(night.ambientIntensity).toBeLessThan(day.ambientIntensity);
+    expect(night.hemisphereIntensity).toBeLessThan(day.hemisphereIntensity);
   });
 });

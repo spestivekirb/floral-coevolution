@@ -81,8 +81,9 @@ export function resetDailyEventCounters(dailyEvents: DailyEventCounters): void {
  *   2. Remove starving bees via ctx.removeBeeNow(id, 'starvation').
  *   3. Invoke captureDailySnapshot() BEFORE resetting daily counters so
  *      completed-day statistics include starvation deaths and all daily events.
- *   4. Reset surviving bees' dailyNectarCollected to 0 and clear pollenMemory
- *      (retaining carriedNectar and depositedNectarCredit).
+ *   4. Reset surviving bees' dailyNectarCollected to 0 and clear pollenMemory,
+ *      lastVisitedFlowerId, and visitedFlowerIdsToday (retaining carriedNectar
+ *      and depositedNectarCredit).
  *   5. Enforce post-midnight return for all surviving bees outside their hives
  *      (any surviving bee not in 'resting_in_hive' transitions to
  *      'returning_to_hive_for_night' so resetting dailyNectarCollected = 0
@@ -121,13 +122,16 @@ export function processDailyBoundary(
   // 3. Capture completed-day snapshot before resetting daily counters
   captureDailySnapshot();
 
-  // 4 & 5. Reset daily nectar collection, clear pollen memory, and enforce
-  // post-midnight return for all surviving bees outside their hives.
+  // 4 & 5. Reset daily nectar collection, clear pollen memory and completed
+  // daily flower visit history, and enforce post-midnight return for all
+  // surviving bees outside their hives.
   // (carriedNectar, depositedNectarCredit, and lifetimeNectarCollected are preserved)
   const enforcePostMidnightReturn = ctx.world.clock.isPostMidnightNight;
   for (const bee of ctx.world.bees.values()) {
     bee.dailyNectarCollected = 0;
     bee.pollenMemory = null;
+    bee.lastVisitedFlowerId = null;
+    bee.visitedFlowerIdsToday.clear();
 
     if (enforcePostMidnightReturn && bee.state !== 'resting_in_hive') {
       bee.state = 'returning_to_hive_for_night';

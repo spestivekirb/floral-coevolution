@@ -11,10 +11,12 @@ import {
 } from '../../../src/shared/math.ts';
 import type {
   Bee,
+  BeeBirthQueueOutcome,
   BeeGenome,
   DailyEventCounters,
   EntityId,
   Flower,
+  FlowerBirthQueueOutcome,
   FlowerGenome,
   Hive,
   RgbColor,
@@ -292,6 +294,7 @@ export function makeBee(
     depositedNectarCredit: overrides.depositedNectarCredit ?? 0,
     pollenMemory: overrides.pollenMemory ?? null,
     lastVisitedFlowerId: overrides.lastVisitedFlowerId ?? null,
+    visitedFlowerIdsToday: new Set(overrides.visitedFlowerIdsToday ?? []),
     offspringCount: overrides.offspringCount ?? 0,
   };
 }
@@ -415,6 +418,16 @@ export interface MockStepContextOptions {
     radius: number,
   ) => readonly Flower[];
   readonly allowSpace?: boolean;
+  readonly canAdmitFlowerBirth?: () => boolean;
+  readonly queueFlowerBirth?: (
+    genome: FlowerGenome,
+    position: Vec2,
+  ) => FlowerBirthQueueOutcome;
+  readonly canAdmitBeeBirth?: (hiveId: EntityId) => boolean;
+  readonly queueBeeBirth?: (
+    hiveId: EntityId,
+    genome: BeeGenome,
+  ) => BeeBirthQueueOutcome;
 }
 
 /**
@@ -570,6 +583,30 @@ export function makeMockStepContext(
     return (hive?.dailyBirths ?? 0) + getPendingBeeCount(hiveId);
   };
 
+  const getEffectiveFlowerPopulation = (): number =>
+    world.flowers.size + pendingFlowerBirths.length;
+
+  const getEffectiveBeePopulation = (): number =>
+    world.bees.size + pendingBeeBirths.length;
+
+  const canAdmitFlowerBirth =
+    options.canAdmitFlowerBirth ??
+    (() => getEffectiveFlowerPopulation() < config.population.maxFlowers);
+
+  const canAdmitBeeBirth =
+    options.canAdmitBeeBirth ??
+    ((hiveId: EntityId): boolean => {
+      if (!world.hives.has(hiveId)) {
+        return false;
+      }
+      return (
+        getEffectiveHivePopulation(hiveId) < config.population.maxBeesPerHive &&
+        getEffectiveHiveDailyBirths(hiveId) <
+          config.population.maxDailyBirthsPerHive &&
+        getEffectiveBeePopulation() < config.population.maxBees
+      );
+    });
+
   const ctx: EcologyStepContext = {
     world,
     config,
@@ -592,27 +629,45 @@ export function makeMockStepContext(
     getLivingHivePopulation,
     getEffectiveHivePopulation,
     getEffectiveHiveDailyBirths,
-    queueFlowerBirth(genome, position) {
-      if (!isPositionClear(position, genome.petalSize)) {
-        return false;
-      }
-      pendingFlowerBirths.push({ genome, position });
-      return true;
-    },
-    queueBeeBirth(hiveId, genome) {
-      if (!world.hives.has(hiveId)) {
-        return false;
-      }
-      if (
-        getEffectiveHivePopulation(hiveId) >= config.population.maxBeesPerHive ||
-        getEffectiveHiveDailyBirths(hiveId) >=
+    getEffectiveFlowerPopulation,
+    getEffectiveBeePopulation,
+    canAdmitFlowerBirth,
+    canAdmitBeeBirth,
+    queueFlowerBirth:
+      options.queueFlowerBirth ??
+      ((genome, position): FlowerBirthQueueOutcome => {
+        if (getEffectiveFlowerPopulation() >= config.population.maxFlowers) {
+          return 'population_cap';
+        }
+        if (!isPositionClear(position, genome.petalSize)) {
+          return 'invalid_position';
+        }
+        pendingFlowerBirths.push({ genome, position });
+        return 'queued';
+      }),
+    queueBeeBirth:
+      options.queueBeeBirth ??
+      ((hiveId, genome): BeeBirthQueueOutcome => {
+        if (!world.hives.has(hiveId)) {
+          return 'missing_hive';
+        }
+        if (
+          getEffectiveHivePopulation(hiveId) >= config.population.maxBeesPerHive
+        ) {
+          return 'hive_population_limit';
+        }
+        if (
+          getEffectiveHiveDailyBirths(hiveId) >=
           config.population.maxDailyBirthsPerHive
-      ) {
-        return false;
-      }
-      pendingBeeBirths.push({ hiveId, genome });
-      return true;
-    },
+        ) {
+          return 'hive_daily_birth_limit';
+        }
+        if (getEffectiveBeePopulation() >= config.population.maxBees) {
+          return 'global_population_cap';
+        }
+        pendingBeeBirths.push({ hiveId, genome });
+        return 'queued';
+      }),
     removeFlowerNow(flowerId) {
       if (world.flowers.delete(flowerId)) {
         removedFlowers.push(flowerId);

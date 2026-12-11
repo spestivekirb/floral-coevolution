@@ -9,7 +9,13 @@ import {
   selectTargetFlower,
   updateBeeBehaviorAndMovement,
 } from '../../../src/simulation/behavior/index.ts';
-import { createEcologyStepDelegate } from '../../../src/simulation/ecology/index.ts';
+import {
+  createEcologyStepDelegate,
+  processDailyBoundary,
+  processSunrise,
+  resolveFlowerVisit,
+  resolveHiveDeposit,
+} from '../../../src/simulation/ecology/index.ts';
 import {
   createControlledRng,
   makeBee,
@@ -109,18 +115,20 @@ describe('Flower detection and selection (ECO-01 through ECO-13)', () => {
     expect(isFlowerEligible(exactBee, flower, specColorSimilarity)).toBe(true);
   });
 
-  it('ECO-06: excludes the most recently visited flower', () => {
+  it('ECO-06: excludes all flowers already visited today by this bee (including after intervening visits)', () => {
     const bee = makeBee('bee-1', 'hive-1', {
       position: { x: 50, z: 50 },
-      lastVisitedFlowerId: 'f-1',
+      lastVisitedFlowerId: 'f-2',
+      visitedFlowerIdsToday: new Set(['f-1', 'f-2']),
     });
     const f1 = makeFlower('f-1', { position: { x: 51, z: 50 } });
     const f2 = makeFlower('f-2', { position: { x: 52, z: 50 } });
-    const world = makeWorldState({ flowers: [f1, f2], bees: [bee] });
+    const f3 = makeFlower('f-3', { position: { x: 53, z: 50 } });
+    const world = makeWorldState({ flowers: [f1, f2, f3], bees: [bee] });
     const { ctx } = makeMockStepContext({ world, rng: createControlledRng() });
 
     const eligible = detectEligibleFlowers(bee, ctx, specColorSimilarity);
-    expect(eligible.map((f) => f.id)).toEqual(['f-2']);
+    expect(eligible.map((f) => f.id)).toEqual(['f-3']);
   });
 
   it('ECO-07: dead flowers cannot be selected even if returned by a stale spatial query', () => {
@@ -375,13 +383,15 @@ describe('Bee behaviour FSM and state transitions (ECO-14 through ECO-23)', () =
         nectarProduction: 2,
       }),
     });
+    // Carry-over load (4 carried, 1 collected today) + 3 extracted -> 7 carried (>= 5 threshold),
+    // 4 collected today (< 5 daily completion target): ordinary return that resumes searching after deposit.
     const bee = makeBee('bee-1', hive.id, {
       position: { x: 50.3, z: 50 },
       state: 'handling_flower',
       targetFlowerId: visitedFlower.id,
       handlingRemaining: 0.05,
       carriedNectar: 4,
-      dailyNectarCollected: 4,
+      dailyNectarCollected: 1,
       lifetimeNectarCollected: 4,
     });
 
@@ -467,6 +477,242 @@ describe('Bee behaviour FSM and state transitions (ECO-14 through ECO-23)', () =
     delegate.updateBeesAndInteractions(ctx);
     expect(bee.carriedNectar).toBe(flower.genome.nectarProduction);
     expect(bee.lastVisitedFlowerId).toBe('f-1');
+    expect(bee.visitedFlowerIdsToday.has('f-1')).toBe(true);
     expect(bee.state).toBe('searching');
+  });
+});
+
+describe('Daily flower visit history (DESIGN §6.4, §6.6, TEST_PLAN §20.2)', () => {
+  it('excludes A after visiting A then B, while another bee and identical-genome flowers remain eligible', () => {
+    const sharedGenome = makeFlowerGenome({
+      color: { r: 200, g: 100, b: 50 },
+      petalSize: 6,
+      corollaDepth: 5,
+      corollaWidth: 5,
+      nectarProduction: 2,
+      reproductiveInvestment: 0.5,
+    });
+    const flowerA = makeFlower('f-A', {
+      position: { x: 51, z: 50 },
+      genome: sharedGenome,
+    });
+    const flowerB = makeFlower('f-B', {
+      position: { x: 52, z: 50 },
+      genome: sharedGenome,
+    });
+    const flowerC = makeFlower('f-C', {
+      position: { x: 53, z: 50 },
+      genome: sharedGenome, // distinct ID with identical genome
+    });
+    const bee1 = makeBee('bee-1', 'hive-1', { position: { x: 50, z: 50 } });
+    const bee2 = makeBee('bee-2', 'hive-1', { position: { x: 50, z: 50 } });
+    const world = makeWorldState({
+      flowers: [flowerA, flowerB, flowerC],
+      bees: [bee1, bee2],
+    });
+    const { ctx } = makeMockStepContext({
+      world,
+      rng: createControlledRng({ defaultBool: true }),
+    });
+    const genetics = makeMockGenetics();
+
+    // bee1 completes A then B
+    resolveFlowerVisit(bee1, flowerA, ctx, genetics);
+    resolveFlowerVisit(bee1, flowerB, ctx, genetics);
+
+    // bee1: A and B are both excluded before weighted selection; C (identical genome, new ID) remains eligible
+    const bee1Eligible = detectEligibleFlowers(bee1, ctx, specColorSimilarity);
+    expect(bee1Eligible.map((f) => f.id)).toEqual(['f-C']);
+    expect(Array.from(bee1.visitedFlowerIdsToday)).toEqual(['f-A', 'f-B']);
+
+    // bee2: can still visit A, B, and C
+    const bee2Eligible = detectEligibleFlowers(bee2, ctx, specColorSimilarity);
+    expect(bee2Eligible.map((f) => f.id)).toEqual(['f-A', 'f-B', 'f-C']);
+  });
+
+  it('records completed depleted or all-failed visits, and never records abandoned travel or interrupted handling', () => {
+    const depletedFailFlower = makeFlower('f-fail', {
+      position: { x: 51, z: 50 },
+      remainingNectarVisits: 0,
+      genome: makeFlowerGenome({ reproductiveInvestment: 1.0 }), // pollenProduction = 0
+    });
+    const abandonedTravelFlower = makeFlower('f-travel', {
+      position: { x: 55, z: 50 },
+    });
+    const abandonedHandleFlower = makeFlower('f-handle', {
+      position: { x: 52, z: 50 },
+    });
+
+    const bee = makeBee('bee-1', 'hive-1', {
+      position: { x: 51, z: 50 },
+    });
+    const world = makeWorldState({
+      flowers: [depletedFailFlower, abandonedTravelFlower, abandonedHandleFlower],
+      bees: [bee],
+    });
+    const { ctx } = makeMockStepContext({
+      world,
+      rng: createControlledRng({ defaultBool: false }),
+    });
+    const genetics = makeMockGenetics();
+
+    // 1. Completed visit where flower is depleted and nectar/pollination/pollen all fail -> STILL recorded
+    const res = resolveFlowerVisit(bee, depletedFailFlower, ctx, genetics);
+    expect(res.duplicateSkipped).toBe(false);
+    expect(res.nectar.succeeded).toBe(false);
+    expect(res.reproduction.succeeded).toBe(false);
+    expect(res.pollenPickup.succeeded).toBe(false);
+    expect(bee.visitedFlowerIdsToday.has('f-fail')).toBe(true);
+
+    // 2. Selecting/approaching a flower that dies before arrival -> NOT recorded
+    bee.state = 'travelling_to_flower';
+    bee.targetFlowerId = 'f-travel';
+    world.flowers.delete('f-travel');
+    updateBeeBehaviorAndMovement(bee, ctx, specColorSimilarity);
+    expect(bee.state).toBe('searching');
+    expect(bee.visitedFlowerIdsToday.has('f-travel')).toBe(false);
+
+    // 3. Handling a flower interrupted before completion -> NOT recorded
+    bee.state = 'handling_flower';
+    bee.targetFlowerId = 'f-handle';
+    bee.handlingRemaining = 0.5;
+    world.flowers.delete('f-handle');
+    updateBeeBehaviorAndMovement(bee, ctx, specColorSimilarity);
+    expect(bee.state).toBe('searching');
+    expect(bee.visitedFlowerIdsToday.has('f-handle')).toBe(false);
+  });
+
+  it('guards duplicate visit resolution with zero nectar, pollination, pollen-memory, stats, or interaction RNG effects', () => {
+    const flowerA = makeFlower('f-A', {
+      position: { x: 50, z: 50 },
+      remainingNectarVisits: 4,
+      genome: makeFlowerGenome({
+        petalSize: 4,
+        corollaDepth: 5,
+        corollaWidth: 5,
+        nectarProduction: 3,
+        reproductiveInvestment: 0.5,
+      }),
+    });
+    const priorMemory = {
+      flowerId: 'f-B',
+      flowerGenome: makeFlowerGenome({ color: { r: 10, g: 20, b: 30 } }),
+      hasPollen: true,
+    };
+    const bee = makeBee('bee-1', 'hive-1', {
+      position: { x: 50, z: 50 },
+      state: 'handling_flower',
+      targetFlowerId: flowerA.id,
+      handlingRemaining: 0.05,
+      carriedNectar: 2,
+      dailyNectarCollected: 2,
+      lifetimeNectarCollected: 2,
+      pollenMemory: priorMemory,
+      lastVisitedFlowerId: 'f-B',
+      visitedFlowerIdsToday: new Set(['f-A', 'f-B']),
+    });
+    const world = makeWorldState({ flowers: [flowerA], bees: [bee] });
+    const rng = createControlledRng({ defaultBool: true });
+    let geneticsCalls = 0;
+    const genetics = makeMockGenetics({
+      calculateFlowerGeneticCompatibility: () => {
+        geneticsCalls += 1;
+        return 0.8;
+      },
+      createFlowerOffspringGenome: (_a, b) => {
+        geneticsCalls += 1;
+        return b;
+      },
+    });
+    const { ctx, pendingFlowerBirths } = makeMockStepContext({ world, rng });
+
+    const duplicateResult = resolveFlowerVisit(bee, flowerA, ctx, genetics);
+
+    expect(duplicateResult.duplicateSkipped).toBe(true);
+    expect(duplicateResult.nectar.succeeded).toBe(false);
+    expect(duplicateResult.nectar.nectarExtracted).toBe(0);
+    expect(duplicateResult.reproduction.attempted).toBe(false);
+    expect(duplicateResult.reproduction.reason).toBe('duplicate_visit');
+    expect(duplicateResult.pollenPickup.succeeded).toBe(false);
+
+    // Zero side effects on flower, bee, stats, births, or RNG
+    expect(flowerA.remainingNectarVisits).toBe(4);
+    expect(flowerA.offspringCount).toBe(0);
+    expect(bee.carriedNectar).toBe(2);
+    expect(bee.dailyNectarCollected).toBe(2);
+    expect(bee.lifetimeNectarCollected).toBe(2);
+    expect(bee.pollenMemory).toEqual(priorMemory);
+    expect(bee.lastVisitedFlowerId).toBe('f-B');
+    expect(bee.state).toBe('searching');
+    expect(bee.targetFlowerId).toBeNull();
+    expect(bee.handlingRemaining).toBe(0);
+    expect(pendingFlowerBirths).toHaveLength(0);
+    expect(world.dailyEvents.successfulNectarExtractions).toBe(0);
+    expect(world.dailyEvents.failedNectarExtractions).toBe(0);
+    expect(world.dailyEvents.successfulPollinations).toBe(0);
+    expect(world.dailyEvents.flowerReproductionSpaceFailures).toBe(0);
+    expect(rng.boolCalls).toHaveLength(0);
+    expect(geneticsCalls).toBe(0);
+  });
+
+  it('persists visit history across hive deposits, resting, and sunrise wake, and resets at midnight independently of pollen memory', () => {
+    const hive = makeHive('hive-1', { position: { x: 20, z: 20 } });
+    const flowerA = makeFlower('f-A', { position: { x: 50, z: 50 } });
+    const bee = makeBee('bee-1', hive.id, {
+      position: { x: 50, z: 50 },
+      carriedNectar: 5,
+      dailyNectarCollected: 5,
+      pollenMemory: null, // explicitly independent of pollenMemory
+      lastVisitedFlowerId: 'f-A',
+      visitedFlowerIdsToday: new Set(['f-A']),
+    });
+    const world = makeWorldState({
+      hives: [hive],
+      flowers: [flowerA],
+      bees: [bee],
+    });
+    const { ctx } = makeMockStepContext({
+      world,
+      rng: createControlledRng({ defaultBool: false }),
+    });
+    const genetics = makeMockGenetics();
+
+    // Deposit does NOT clear visit history
+    resolveHiveDeposit(bee, hive, ctx, genetics, false);
+    expect(bee.visitedFlowerIdsToday.has('f-A')).toBe(true);
+    expect(isFlowerEligible(bee, flowerA, specColorSimilarity)).toBe(false);
+
+    // Night return deposit / resting does NOT clear visit history
+    resolveHiveDeposit(bee, hive, ctx, genetics, true);
+    expect(bee.state).toBe('resting_in_hive');
+    expect(bee.visitedFlowerIdsToday.has('f-A')).toBe(true);
+
+    // Sunrise wake does NOT clear visit history
+    processSunrise(ctx);
+    expect(bee.state).toBe('searching');
+    expect(bee.visitedFlowerIdsToday.has('f-A')).toBe(true);
+
+    // Midnight resets visit history (even though pollenMemory was already null)
+    processDailyBoundary(ctx, () => {});
+    expect(bee.visitedFlowerIdsToday.size).toBe(0);
+    expect(bee.lastVisitedFlowerId).toBeNull();
+    expect(isFlowerEligible(bee, flowerA, specColorSimilarity)).toBe(true);
+  });
+
+  it('falls back to exploration (never repeating visited flower) when all in-range flowers were visited today', () => {
+    const flowerA = makeFlower('f-A', { position: { x: 51, z: 50 } });
+    const bee = makeBee('bee-1', 'hive-1', {
+      position: { x: 50, z: 50 },
+      state: 'searching',
+      visitedFlowerIdsToday: new Set(['f-A']),
+    });
+    const world = makeWorldState({ flowers: [flowerA], bees: [bee] });
+    const rng = createControlledRng({ floatValues: [80, 20] });
+    const { ctx } = makeMockStepContext({ world, rng });
+
+    updateBeeBehaviorAndMovement(bee, ctx, specColorSimilarity);
+    expect(bee.state).toBe('searching');
+    expect(bee.targetFlowerId).toBeNull();
+    expect(bee.exploreTarget).toEqual({ x: 80, z: 20 });
   });
 });

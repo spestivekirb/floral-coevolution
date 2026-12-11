@@ -21,7 +21,8 @@ export interface FlowerSelectionProbabilityEntry extends FlowerAttractionEntry {
  * according to DESIGN.md §6.4:
  * - Within the bee's world detection radius (inclusive boundary).
  * - Colour similarity >= bee's colour selectivity.
- * - Not the flower the bee has just visited (`lastVisitedFlowerId`).
+ * - Not already visited by this bee during the current biological day
+ *   (`visitedFlowerIdsToday`).
  * - Nectar depletion does NOT exclude a flower.
  */
 export function isFlowerEligible(
@@ -30,7 +31,7 @@ export function isFlowerEligible(
   calculateColorSimilarity: ColorSimilarityFn,
   config: SimulationConfig = DEFAULT_SIMULATION_CONFIG,
 ): boolean {
-  if (flower.id === bee.lastVisitedFlowerId) {
+  if (bee.visitedFlowerIdsToday.has(flower.id)) {
     return false;
   }
 

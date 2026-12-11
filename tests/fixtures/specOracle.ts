@@ -18,12 +18,16 @@ export const SPEC = Object.freeze({
   dayDuration: 120,
   fixedTimestep: 0.05, // ARCHITECTURE.md §7.1
   stepsPerDay: 2400, // TEST_PLAN.md §7.2
-  dawnEnd: 10,
-  daylightEnd: 80,
+  dawnDuration: 15, // DESIGN.md §2.3 V2
+  daylightDuration: 60, // DESIGN.md §2.3 V2
+  sunsetDuration: 15, // DESIGN.md §2.3 V2
+  nightDuration: 30, // DESIGN.md §2.3 V2
+  dawnEnd: 15,
+  daylightEnd: 75,
   sunsetEnd: 90,
-  darknessStartTime: 90, // V1 §4
-  midnightTime: 105, // V1 §4 (90 + 30/2)
-  midnightStepOfDay: 2100, // V1 §4 (105 / 0.05)
+  darknessStartTime: 90, // DESIGN.md §2.3 (15 + 60 + 15)
+  midnightTime: 105, // DESIGN.md §2.3 (90 + 30/2)
+  midnightStepOfDay: 2100, // ARCHITECTURE.md §7.5 (105 / 0.05)
   handlingDuration: 1,
   referenceFlowerWidth: 2,
   maxSeedDispersalRadius: 5,
@@ -38,6 +42,10 @@ export const SPEC = Object.freeze({
   maxDailyBirthsPerHive: 20,
   maxTotalBees: 150,
   maxTotalDailyBirths: 60,
+  minPopulationCap: 1, // DESIGN.md §9.1 V2
+  maxPopulationCap: 2000, // DESIGN.md §9.1 V2
+  defaultMaxFlowers: 2000, // DESIGN.md §19 V2
+  defaultMaxBees: 2000, // DESIGN.md §19 V2
   flowerLifespanDays: 3,
   flowerLifespanSeconds: 360,
   beeLifespanDays: 5,
@@ -46,6 +54,7 @@ export const SPEC = Object.freeze({
   reproductiveBudget: 1,
   dailyNectarVisits: 4,
   returnThreshold: 5,
+  dailyCollectionRestTarget: 5, // DESIGN.md §6.9, §7.4 V2
   beeReproductionCost: 5,
   beeReproductionProbability: 0.5,
   beeMinDailyNectar: 3,
@@ -285,6 +294,26 @@ export function oracleDayPhase(timeOfDay: number): 'dawn' | 'daylight' | 'sunset
   if (t < SPEC.daylightEnd) return 'daylight';
   if (t < SPEC.sunsetEnd) return 'sunset';
   return 'night';
+}
+
+/** DESIGN.md §2.3 & ARCHITECTURE.md §6.3 — midnight-based display time from integer step offset. */
+export function oracleTimeSinceMidnight(
+  stepOfDay: number,
+  stepsPerDay: number = SPEC.stepsPerDay,
+  midnightStepOfDay: number = SPEC.midnightStepOfDay,
+  fixedTimestep: number = SPEC.fixedTimestep,
+): number {
+  const normalizedStep = ((stepOfDay % stepsPerDay) + stepsPerDay) % stepsPerDay;
+  const offsetSteps = (normalizedStep - midnightStepOfDay + stepsPerDay) % stepsPerDay;
+  return offsetSteps * fixedTimestep;
+}
+
+/** Formats elapsed seconds since midnight as MM:SS (flooring sub-second fractions). */
+export function oracleFormatClockMMSS(seconds: number): string {
+  const totalSeconds = Math.max(0, Math.floor(seconds + 1e-9));
+  const minutes = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 /** DESIGN.md §3.2 — weighted flower physical cost. */

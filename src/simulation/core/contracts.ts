@@ -8,11 +8,13 @@
 
 import type {
   Bee,
+  BeeBirthQueueOutcome,
   BeeGenome,
   DerivedSimulationConfig,
   EntityId,
   EntityKind,
   Flower,
+  FlowerBirthQueueOutcome,
   FlowerGenome,
   Hive,
   SimulationConfig,
@@ -99,17 +101,34 @@ export interface SimulationStepContext {
   /** Returns committed `hive.dailyBirths` plus pending bee births queued for `hiveId` this step. */
   getEffectiveHiveDailyBirths(hiveId: EntityId): number;
 
-  /**
-   * Validates placement (against existing flowers, pending flowers, hives, and
-   * field bounds) and queues a flower birth for Stage 7 application.
-   */
-  queueFlowerBirth(genome: FlowerGenome, position: Vec2): boolean;
+  /** Returns living flowers plus accepted pending flower births queued this step. */
+  getEffectiveFlowerPopulation(): number;
+
+  /** Returns living bees across all hives plus accepted pending bee births queued this step. */
+  getEffectiveBeePopulation(): number;
+
+  /** Returns true when global flower capacity permits admitting another flower birth this step. */
+  canAdmitFlowerBirth(): boolean;
 
   /**
-   * Validates hive living and daily birth limits (including pending births) and
-   * queues a bee birth at the hive's position for Stage 7 application.
+   * Returns true when global bee capacity, hive living limit, and hive daily
+   * birth limit all permit admitting another bee birth for `hiveId` this step.
    */
-  queueBeeBirth(hiveId: EntityId, genome: BeeGenome): boolean;
+  canAdmitBeeBirth(hiveId: EntityId): boolean;
+
+  /**
+   * Validates global flower population cap first, then spatial placement
+   * (against existing flowers, pending flowers, hives, and field bounds),
+   * and queues a flower birth for Stage 7 application.
+   */
+  queueFlowerBirth(genome: FlowerGenome, position: Vec2): FlowerBirthQueueOutcome;
+
+  /**
+   * Validates hive existence, hive living and daily birth limits, and global
+   * bee population cap (including pending births), and queues a bee birth at
+   * the hive's position for Stage 7 application.
+   */
+  queueBeeBirth(hiveId: EntityId, genome: BeeGenome): BeeBirthQueueOutcome;
 
   /** Immediately removes a living flower and updates death counters and spatial index. */
   removeFlowerNow(flowerId: EntityId): void;

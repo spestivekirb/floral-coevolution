@@ -2,20 +2,27 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { computeStatisticsSnapshot } from '../../../src/simulation/analytics/index.ts';
-import { DEFAULT_SIMULATION_CONFIG } from '../../../src/shared/config.ts';
+import {
+  createSimulationConfig,
+  DEFAULT_SIMULATION_CONFIG,
+} from '../../../src/shared/config.ts';
 import { computeSimulationClock } from '../../../src/shared/math.ts';
 import type {
-  Bee,
   DailyEventCounters,
   Flower,
   Hive,
+  ReadonlyBee,
   SimulationSnapshot,
 } from '../../../src/shared/types.ts';
 import {
   EntityInspector,
+  parsePopulationCapDraft,
+  parseSeedInput,
+  SidePanelControls,
   SimulationControls,
   StatisticsPanel,
 } from '../../../src/ui/index.ts';
+import { shouldIgnoreCameraShortcutTarget } from '../../../src/rendering/interaction/cameraController.ts';
 
 function makeFlower(
   id: string,
@@ -45,9 +52,9 @@ function makeFlower(
 function makeBee(
   id: string,
   hiveId: string,
-  overrides: Partial<Bee> = {},
-  genomeOverrides: Partial<Bee['genome']> = {},
-): Bee {
+  overrides: Partial<ReadonlyBee> = {},
+  genomeOverrides: Partial<ReadonlyBee['genome']> = {},
+): ReadonlyBee {
   return {
     id,
     hiveId,
@@ -66,6 +73,7 @@ function makeBee(
     depositedNectarCredit: 2,
     pollenMemory: null,
     lastVisitedFlowerId: null,
+    visitedFlowerIdsToday: [],
     offspringCount: 4,
     ...overrides,
     genome: {
@@ -119,7 +127,7 @@ function makeEvents(overrides: Partial<DailyEventCounters> = {}): DailyEventCoun
 
 function makeSnapshot(params: {
   flowers?: Flower[];
-  bees?: Bee[];
+  bees?: ReadonlyBee[];
   hives?: Hive[];
   events?: DailyEventCounters;
   stepCount?: number;
@@ -128,7 +136,7 @@ function makeSnapshot(params: {
   for (const f of params.flowers ?? []) {
     flowers.set(f.id, f);
   }
-  const bees = new Map<string, Bee>();
+  const bees = new Map<string, ReadonlyBee>();
   for (const b of params.bees ?? []) {
     bees.set(b.id, b);
   }
@@ -148,9 +156,9 @@ function makeSnapshot(params: {
   };
 }
 
-describe('SimulationControls (UI-01 through UI-10)', () => {
-  it('renders play/pause state, all supported speeds, clock, populations, and seed controls', () => {
-    const clock = computeSimulationClock(500, DEFAULT_SIMULATION_CONFIG); // 25s -> daylight
+describe('SimulationControls (UI-01 through UI-10, V2 §20.3)', () => {
+  it('renders play/pause state, all supported speeds, compact midnight-based clock, populations, and seed controls', () => {
+    const clock = computeSimulationClock(500, DEFAULT_SIMULATION_CONFIG); // 25s after sunrise = 00:40 since midnight -> daylight
     const html = renderToStaticMarkup(
       createElement(SimulationControls, {
         isRunning: false,
@@ -171,50 +179,86 @@ describe('SimulationControls (UI-01 through UI-10)', () => {
       expect(html).toContain(`${s}×`);
     }
     expect(html).toContain('Day 1');
-    expect(html).toContain('00:25 / 02:00');
+    expect(html).not.toContain('Bio Day');
+    expect(html).toContain('>00:40<');
+    expect(html).not.toContain('/ 02:00');
     expect(html).toContain('Daylight');
     expect(html).toContain('Flowers: <strong>60</strong>');
     expect(html).toContain('Bees: <strong>45</strong>');
-    expect(html).toContain('floral-42');
-    expect(html).toContain('Restart (Same Seed)');
-    expect(html).toContain('Restart (New Seed)');
+    // Active run seed displayed separately while seed input starts blank
+    expect(html).toContain('Run seed:');
+    expect(html).toContain('data-testid="active-run-seed">floral-42</code>');
+    expect(html).toContain('id="fc-seed-input"');
+    expect(html).toContain('value=""');
+    expect(html).toContain('placeholder="Random if blank"');
+    expect(html).toContain('>Restart</button>');
   });
 
-  it('shows Pause when running and Night phase during night timeOfDay', () => {
-    // 100s into day (dawn 10 + daylight 70 + sunset 10 = 90 -> night)
-    const clock = computeSimulationClock(2000, DEFAULT_SIMULATION_CONFIG);
-    const html = renderToStaticMarkup(
+  it('parses blank/whitespace seed inputs as null (random) and preserves explicit seeds including 0 (UI-30, UI-31)', () => {
+    expect(parseSeedInput('')).toBeNull();
+    expect(parseSeedInput('   \t  ')).toBeNull();
+    expect(parseSeedInput('0')).toBe(0);
+    expect(parseSeedInput(' 0 ')).toBe(0);
+    expect(parseSeedInput('748291')).toBe(748291);
+    expect(parseSeedInput('-42')).toBe(-42);
+    expect(parseSeedInput('  floral-42  ')).toBe('floral-42');
+  });
+
+  it('displays exact V2 midnight-based clock transitions at steps 0, 2099, 2100, and 2400 with short Night label', () => {
+    const cases = [
+      { step: 0, day: 'Day 1', time: '00:15', phase: 'Dawn' },
+      { step: 300, day: 'Day 1', time: '00:30', phase: 'Daylight' },
+      { step: 1500, day: 'Day 1', time: '01:30', phase: 'Sunset' },
+      { step: 1800, day: 'Day 1', time: '01:45', phase: 'Night' },
+      { step: 2099, day: 'Day 1', time: '01:59', phase: 'Night' },
+      { step: 2100, day: 'Day 2', time: '00:00', phase: 'Night' },
+      { step: 2400, day: 'Day 2', time: '00:15', phase: 'Dawn' },
+    ];
+
+    for (const testCase of cases) {
+      const clock = computeSimulationClock(testCase.step, DEFAULT_SIMULATION_CONFIG);
+      const html = renderToStaticMarkup(
+        createElement(SimulationControls, {
+          isRunning: true,
+          speed: 1,
+          seed: 12345,
+          clock,
+          flowerPopulation: 12,
+          beePopulation: 8,
+          onTogglePlay: vi.fn(),
+          onSpeedChange: vi.fn(),
+          onRestartSameSeed: vi.fn(),
+          onRestartNewSeed: vi.fn(),
+        }),
+      );
+
+      expect(html).toContain('Pause');
+      expect(html).toContain(`>${testCase.day}<`);
+      expect(html).toContain(`>${testCase.time}<`);
+      expect(html).toContain(`>${testCase.phase}<`);
+      expect(html).not.toContain('Post-Midnight');
+      expect(html).not.toContain('Bio Day');
+    }
+  });
+
+  it('derives displayed midnight offset from custom phase schedules', () => {
+    const customConfig = createSimulationConfig({
+      time: {
+        dayDuration: 60,
+        dawnDuration: 5,
+        daylightDuration: 35,
+        sunsetDuration: 5,
+        nightDuration: 15,
+      },
+    });
+    // Midnight is at 45 + 7.5 = 52.5s (step 1050). Step 0 -> 7.5s since midnight -> 00:07 Dawn.
+    const startClock = computeSimulationClock(0, customConfig);
+    const startHtml = renderToStaticMarkup(
       createElement(SimulationControls, {
         isRunning: true,
         speed: 1,
-        seed: 12345,
-        clock,
-        flowerPopulation: 12,
-        beePopulation: 8,
-        onTogglePlay: vi.fn(),
-        onSpeedChange: vi.fn(),
-        onRestartSameSeed: vi.fn(),
-        onRestartNewSeed: vi.fn(),
-      }),
-    );
-
-    expect(html).toContain('Pause');
-    expect(html).toContain('Day 1');
-    expect(html).toContain('Bio Day 1');
-    expect(html).toContain('Night');
-    expect(html).not.toContain('Post-Midnight');
-    expect(html).toContain('12345');
-  });
-
-  it('distinguishes lighting Day from Biological Day and indicates Post-Midnight after midnight', () => {
-    // 110s into lighting day 1 (midnight is at 105s -> step 2100): Day 1, Bio Day 2, Post-Midnight
-    const clock = computeSimulationClock(2200, DEFAULT_SIMULATION_CONFIG);
-    const html = renderToStaticMarkup(
-      createElement(SimulationControls, {
-        isRunning: true,
-        speed: 5,
         seed: 77,
-        clock,
+        clock: startClock,
         flowerPopulation: 40,
         beePopulation: 30,
         onTogglePlay: vi.fn(),
@@ -223,11 +267,125 @@ describe('SimulationControls (UI-01 through UI-10)', () => {
         onRestartNewSeed: vi.fn(),
       }),
     );
+    expect(startHtml).toContain('>Day 1<');
+    expect(startHtml).toContain('>00:07<');
+    expect(startHtml).toContain('>Dawn<');
 
-    expect(html).toContain('Day 1');
-    expect(html).toContain('Bio Day 2');
-    expect(html).toContain('01:50 / 02:00');
-    expect(html).toContain('Night (Post-Midnight)');
+    const midnightClock = computeSimulationClock(1050, customConfig);
+    const midnightHtml = renderToStaticMarkup(
+      createElement(SimulationControls, {
+        isRunning: true,
+        speed: 1,
+        seed: 77,
+        clock: midnightClock,
+        flowerPopulation: 40,
+        beePopulation: 30,
+        onTogglePlay: vi.fn(),
+        onSpeedChange: vi.fn(),
+        onRestartSameSeed: vi.fn(),
+        onRestartNewSeed: vi.fn(),
+      }),
+    );
+    expect(midnightHtml).toContain('>Day 2<');
+    expect(midnightHtml).toContain('>00:00<');
+    expect(midnightHtml).toContain('>Night<');
+  });
+});
+
+describe('SidePanelControls (V2 §20.1, §20.4)', () => {
+  it('renders Free and Overhead camera buttons and reflects active mode including Follow', () => {
+    const freeHtml = renderToStaticMarkup(
+      createElement(SidePanelControls, {
+        cameraMode: 'free',
+        flowerPopulation: 60,
+        beePopulation: 45,
+        populationCaps: { maxFlowers: 2000, maxBees: 2000 },
+        onCameraModeChange: vi.fn(),
+        onPopulationCapsChange: vi.fn(),
+      }),
+    );
+    expect(freeHtml).toContain('aria-pressed="true">Free</button>');
+    expect(freeHtml).toContain('aria-pressed="false">Overhead</button>');
+    expect(freeHtml).not.toContain('Following');
+
+    const overheadHtml = renderToStaticMarkup(
+      createElement(SidePanelControls, {
+        cameraMode: 'overhead',
+        flowerPopulation: 60,
+        beePopulation: 45,
+        populationCaps: { maxFlowers: 2000, maxBees: 2000 },
+        onCameraModeChange: vi.fn(),
+        onPopulationCapsChange: vi.fn(),
+      }),
+    );
+    expect(overheadHtml).toContain('aria-pressed="false">Free</button>');
+    expect(overheadHtml).toContain('aria-pressed="true">Overhead</button>');
+    expect(overheadHtml).not.toContain('Following');
+
+    const followHtml = renderToStaticMarkup(
+      createElement(SidePanelControls, {
+        cameraMode: 'follow',
+        flowerPopulation: 60,
+        beePopulation: 45,
+        populationCaps: { maxFlowers: 2000, maxBees: 2000 },
+        onCameraModeChange: vi.fn(),
+        onPopulationCapsChange: vi.fn(),
+      }),
+    );
+    expect(followHtml).toContain('aria-pressed="false">Free</button>');
+    expect(followHtml).toContain('aria-pressed="false">Overhead</button>');
+    expect(followHtml).toContain('Following');
+  });
+
+  it('renders independent Maximum flowers and Maximum bees sliders and editable number fields (1..2000) showing applied caps distinctly from live counts', () => {
+    const html = renderToStaticMarkup(
+      createElement(SidePanelControls, {
+        cameraMode: 'free',
+        flowerPopulation: 60,
+        beePopulation: 45,
+        populationCaps: { maxFlowers: 250, maxBees: 20 },
+        onCameraModeChange: vi.fn(),
+        onPopulationCapsChange: vi.fn(),
+      }),
+    );
+
+    expect(html).toContain('Maximum flowers');
+    expect(html).toContain('Maximum bees');
+    expect(html).toContain('min="1"');
+    expect(html).toContain('max="2000"');
+    expect(html).toContain('step="1"');
+    expect(html).toContain('data-testid="flower-cap-input"');
+    expect(html).toContain('data-testid="bee-cap-input"');
+    expect(html).toContain('inputMode="numeric"');
+    expect(html).toContain('value="250"');
+    expect(html).toContain('value="20"');
+    expect(html).toContain('Cap: <strong>250</strong>');
+    expect(html).toContain('Live: 60');
+    expect(html).toContain('Cap: <strong>20</strong>');
+    expect(html).toContain('Live: 45');
+  });
+
+  it('validates cap number drafts strictly for whole numbers 1..2000 and rejects blank, fractional, nonnumeric, and out-of-range values (V2 §20.4)', () => {
+    expect(parsePopulationCapDraft('1')).toEqual({ valid: true, value: 1 });
+    expect(parsePopulationCapDraft('2000')).toEqual({ valid: true, value: 2000 });
+    expect(parsePopulationCapDraft(' 80 ')).toEqual({ valid: true, value: 80 });
+
+    const invalidDrafts = ['', '   ', '0', '-5', '2001', '12.5', 'abc', '1e2', '80px'];
+    for (const draft of invalidDrafts) {
+      const result = parsePopulationCapDraft(draft);
+      expect(result.valid).toBe(false);
+      if (!result.valid) {
+        expect(result.message).toContain('1 to 2,000');
+      }
+    }
+
+    // Verify camera shortcut guard suppresses shortcuts when an editable cap input has focus
+    const mockInputTarget = {
+      tagName: 'INPUT',
+      isContentEditable: false,
+      getAttribute: () => null,
+    } as unknown as EventTarget;
+    expect(shouldIgnoreCameraShortcutTarget(mockInputTarget)).toBe(true);
   });
 });
 

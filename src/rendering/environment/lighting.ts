@@ -43,15 +43,15 @@ interface LightingPalette {
 }
 
 const NIGHT_PALETTE: LightingPalette = {
-  skyColor: 0x162238,
-  fogColor: 0x1a2740,
-  sunColor: 0x7a99c8,
-  sunIntensity: 0.28,
-  ambientColor: 0x2a3b5c,
-  ambientIntensity: 0.32,
-  hemisphereSkyColor: 0x324870,
-  hemisphereGroundColor: 0x1c2b20,
-  hemisphereIntensity: 0.35,
+  skyColor: 0x1b2b4a,
+  fogColor: 0x223659,
+  sunColor: 0xb8d4ff,
+  sunIntensity: 0.56,
+  ambientColor: 0x6c88b8,
+  ambientIntensity: 0.44,
+  hemisphereSkyColor: 0x7ca2d6,
+  hemisphereGroundColor: 0x3b5944,
+  hemisphereIntensity: 0.56,
 };
 
 const DAWN_PEAK_PALETTE: LightingPalette = {

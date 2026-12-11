@@ -197,6 +197,7 @@ export interface CreateBeeParams {
   readonly exemptFromDailySurvival?: boolean;
   readonly heading?: number;
   readonly state?: BeeBehaviorState;
+  readonly visitedFlowerIdsToday?: Iterable<EntityId>;
 }
 
 /**
@@ -227,6 +228,7 @@ export function createBee(params: CreateBeeParams): Bee {
     depositedNectarCredit: 0,
     pollenMemory: null,
     lastVisitedFlowerId: null,
+    visitedFlowerIdsToday: new Set(params.visitedFlowerIdsToday ?? []),
     offspringCount: 0,
   };
 }

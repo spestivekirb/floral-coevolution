@@ -338,10 +338,16 @@ export function checkStatisticsSnapshotInvariants(
 
 export interface InvariantCheckOptions {
   /**
-   * When true, enforces V1 nocturnal rules (zero foraging post-midnight,
-   * zero resting bees during daylight, zero pollinations during darkness).
+   * When true, enforces V1/V2 nocturnal rules (zero foraging post-midnight,
+   * zero resting bees during daylight, zero pollinations during darkness,
+   * empty daily visit history during post-midnight darkness).
    */
   readonly enforceNocturnalRules?: boolean;
+  /**
+   * When true, enforces that living flower/bee counts do not exceed the
+   * active global caps (appropriate for runs without live cap lowering).
+   */
+  readonly enforceStaticGlobalCaps?: boolean;
 }
 
 /**
@@ -682,6 +688,21 @@ export function checkSnapshotInvariants(
       }
     }
 
+    // V2 daily flower visit history: unique IDs, no duplicates.
+    const seenVisitedIds = new Set<EntityId>();
+    for (const visitedId of bee.visitedFlowerIdsToday) {
+      if (seenVisitedIds.has(visitedId)) {
+        violations.push({
+          seed,
+          step,
+          invariant: 'unique-daily-visit-history',
+          entityIds: [bee.id, visitedId],
+          message: `Bee ${bee.id} has duplicate flower ID "${visitedId}" in visitedFlowerIdsToday`,
+        });
+      }
+      seenVisitedIds.add(visitedId);
+    }
+
     // V1 resting bee must be stationed at its assigned hive position.
     if (bee.state === 'resting_in_hive') {
       const hive = snapshot.hives.get(bee.hiveId);
@@ -717,6 +738,18 @@ export function checkSnapshotInvariants(
           message: `Bee ${bee.id} is in foraging state "${bee.state}" during post-midnight darkness`,
         });
       }
+      if (
+        clock.isPostMidnightNight &&
+        bee.visitedFlowerIdsToday.length > 0
+      ) {
+        violations.push({
+          seed,
+          step,
+          invariant: 'midnight-visit-history-reset',
+          entityIds: [bee.id],
+          message: `Bee ${bee.id} retained ${bee.visitedFlowerIdsToday.length} visitedFlowerIdsToday entries during post-midnight darkness`,
+        });
+      }
       if (clock.stepOfDay === 0 && !clock.isDark && bee.state === 'resting_in_hive') {
         violations.push({
           seed,
@@ -740,6 +773,52 @@ export function checkSnapshotInvariants(
         message: `Hive ${hiveId} has ${count} living bees, exceeding maxBeesPerHive=${config.population.maxBeesPerHive}`,
       });
     }
+  }
+
+  // 5b. Global population cap check when caps were not lowered below live populations.
+  if (options.enforceStaticGlobalCaps) {
+    if (snapshot.flowers.size > config.population.maxFlowers) {
+      violations.push({
+        seed,
+        step,
+        invariant: 'global-flower-cap',
+        entityIds: [],
+        message: `Living flower count ${snapshot.flowers.size} exceeds maxFlowers=${config.population.maxFlowers}`,
+      });
+    }
+    if (snapshot.bees.size > config.population.maxBees) {
+      violations.push({
+        seed,
+        step,
+        invariant: 'global-bee-cap',
+        entityIds: [],
+        message: `Living bee count ${snapshot.bees.size} exceeds maxBees=${config.population.maxBees}`,
+      });
+    }
+  }
+
+  // 5c. Midnight-offset display time sanity check.
+  const stepsPerDay = Math.round(config.time.dayDuration / config.time.fixedTimestep);
+  const darknessStart =
+    config.time.dawnDuration + config.time.daylightDuration + config.time.sunsetDuration;
+  const midnightStep =
+    config.time.nightDuration <= 0
+      ? 0
+      : ((Math.round((darknessStart + config.time.nightDuration / 2) / config.time.fixedTimestep) %
+          stepsPerDay) +
+          stepsPerDay) %
+        stepsPerDay;
+  const expectedTimeSinceMidnight =
+    (((clock.stepOfDay - midnightStep + stepsPerDay) % stepsPerDay) *
+      config.time.fixedTimestep);
+  if (Math.abs(clock.timeSinceMidnight - expectedTimeSinceMidnight) > FLOAT_EPSILON) {
+    violations.push({
+      seed,
+      step,
+      invariant: 'clock-time-since-midnight',
+      entityIds: [],
+      message: `clock.timeSinceMidnight=${clock.timeSinceMidnight} !== expected ${expectedTimeSinceMidnight}`,
+    });
   }
 
   // 6. Daily event counters non-negative.
@@ -770,6 +849,8 @@ export class ContinuousInvariantMonitor {
   private lastElapsedTime: number | null = null;
   private lastBiologicalDay: number | null = null;
   private lastPollinationsCount: number | null = null;
+  private lastFlowerCount: number | null = null;
+  private lastBeeCount: number | null = null;
   private readonly livingIds = new Set<EntityId>();
   private readonly deadIds = new Set<EntityId>();
   private readonly frozenHistoryCopies: StatisticsSnapshot[] = [];
@@ -783,6 +864,8 @@ export class ContinuousInvariantMonitor {
     this.lastElapsedTime = null;
     this.lastBiologicalDay = null;
     this.lastPollinationsCount = null;
+    this.lastFlowerCount = null;
+    this.lastBeeCount = null;
     this.livingIds.clear();
     this.deadIds.clear();
     this.frozenHistoryCopies.length = 0;
@@ -849,6 +932,37 @@ export class ContinuousInvariantMonitor {
       }
       this.lastPollinationsCount = snapshot.dailyEvents.successfulPollinations;
     }
+    // Global cap birth-admission invariant (valid even when caps are lowered live):
+    // population must never increase above its active cap.
+    if (
+      this.lastFlowerCount !== null &&
+      snapshot.flowers.size > this.lastFlowerCount &&
+      snapshot.flowers.size > snapshot.config.population.maxFlowers
+    ) {
+      violations.push({
+        seed,
+        step,
+        invariant: 'global-flower-cap-admission',
+        entityIds: [],
+        message: `Flower population grew from ${this.lastFlowerCount} to ${snapshot.flowers.size} above maxFlowers=${snapshot.config.population.maxFlowers}`,
+      });
+    }
+    if (
+      this.lastBeeCount !== null &&
+      snapshot.bees.size > this.lastBeeCount &&
+      snapshot.bees.size > snapshot.config.population.maxBees
+    ) {
+      violations.push({
+        seed,
+        step,
+        invariant: 'global-bee-cap-admission',
+        entityIds: [],
+        message: `Bee population grew from ${this.lastBeeCount} to ${snapshot.bees.size} above maxBees=${snapshot.config.population.maxBees}`,
+      });
+    }
+    this.lastFlowerCount = snapshot.flowers.size;
+    this.lastBeeCount = snapshot.bees.size;
+
     this.lastStepCount = step;
     this.lastElapsedTime = clock.elapsedTime;
     this.lastBiologicalDay = clock.biologicalDay;

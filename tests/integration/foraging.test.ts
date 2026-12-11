@@ -29,13 +29,15 @@ describe('INT-01 — Complete Foraging Cycle', () => {
       detectionRadius: 5,
     });
 
-    // Flower genome: 4 + 5 + 5 + 2*3 = 20 -> nectarProduction=3, depthCompat=1, widthCompat=1 -> P(extract)=1.0
+        // Flower genome: 6 + 5 + 5 + 2*2 = 20 -> nectarProduction=2, depthCompat=1, widthCompat=1 -> P(extract)=1.0
+    // With 2 carry-over nectar (dailyNectarCollected=0), two visits yield 2+2=4 daily (<5 rest target)
+    // and 2+2+2=6 carried (>=5 return threshold), testing ordinary daytime deposit-and-resume under V2 §6.9!
     const flowerGenome = makeFlowerGenome({
       color: red,
-      petalSize: 4,
+      petalSize: 6,
       corollaDepth: 5,
       corollaWidth: 5,
-      nectarProduction: 3,
+      nectarProduction: 2,
       reproductiveInvestment: 0.5,
     });
 
@@ -96,14 +98,17 @@ describe('INT-01 — Complete Foraging Cycle', () => {
         );
 
         beeId = h.nextId('bee');
-        h.addBee(
-          h.createBee({
-            id: beeId,
-            hiveId,
-            genome: beeGenome,
-            position: { x: 30, z: 50 },
-          }),
-        );
+        const bee = h.createBee({
+          id: beeId,
+          hiveId,
+          genome: beeGenome,
+          position: { x: 30, z: 50 },
+        });
+        // Carry-over nectar from a prior biological day so carried hits 6 (>=5) while daily is 4 (<5 rest target)
+        bee.carriedNectar = 2;
+        bee.dailyNectarCollected = 0;
+        bee.lifetimeNectarCollected = 2;
+        h.addBee(bee);
       },
     });
 
@@ -132,18 +137,19 @@ describe('INT-01 — Complete Foraging Cycle', () => {
         maxCarriedBeforeDeposit = bee.carriedNectar;
       }
 
-      if (firstExtractionStep === -1 && bee.carriedNectar === 3) {
+      if (firstExtractionStep === -1 && bee.carriedNectar === 4) {
         firstExtractionStep = s;
-        // After first extraction (3 < 5), bee must continue foraging (searching), not return to hive.
+        // After first extraction (carried 4 < 5, daily 2 < 5), bee must continue foraging (searching), not return to hive.
         expect(bee.state).toBe('searching');
-        expect(bee.dailyNectarCollected).toBe(3);
-        expect(bee.lifetimeNectarCollected).toBe(3);
+        expect(bee.dailyNectarCollected).toBe(2);
+        expect(bee.lifetimeNectarCollected).toBe(4);
       }
 
       if (enteredReturningStep === -1 && bee.state === 'returning_to_hive') {
         enteredReturningStep = s;
-        // Carried nectar must have reached/exceeded threshold 5 (3 + 3 = 6 retained!)
+        // Carried nectar must have reached/exceeded threshold 5 (2 carry-over + 2 + 2 = 6 retained!) while daily=4 < 5
         expect(bee.carriedNectar).toBe(6);
+        expect(bee.dailyNectarCollected).toBe(4);
       }
 
       // While returning to hive, bee must NEVER divert to distractor or any flower
@@ -191,7 +197,7 @@ describe('INT-01 — Complete Foraging Cycle', () => {
     // Before deposit it had 4 visits; even after resuming foraging it cannot exceed 4
     expect(distractor.remainingNectarVisits).toBeLessThanOrEqual(4);
     expect(snapEnd.dailyEvents.successfulNectarExtractions).toBeGreaterThanOrEqual(2);
-    expect(snapEnd.dailyEvents.totalNectarCollected).toBeGreaterThanOrEqual(6);
+    expect(snapEnd.dailyEvents.totalNectarCollected).toBeGreaterThanOrEqual(4);
 
     const finalViolations = monitor.check(snapEnd, engine.getStatisticsHistory());
     expect(finalViolations, formatViolations(finalViolations)).toEqual([]);

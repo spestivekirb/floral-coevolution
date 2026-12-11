@@ -1,6 +1,14 @@
 import { type RefObject, useEffect, useRef, useSyncExternalStore } from 'react';
-import { createSimulationRenderer } from '../rendering/index.ts';
-import type { EntitySelection, SimulationSeed, SimulationSpeed } from '../shared/types.ts';
+import {
+  createSimulationRenderer,
+  type CameraMode,
+} from '../rendering/index.ts';
+import type {
+  EntitySelection,
+  PopulationCaps,
+  SimulationSeed,
+  SimulationSpeed,
+} from '../shared/types.ts';
 import {
   SimulationController,
   type SimulationControllerUiState,
@@ -14,6 +22,8 @@ export interface UseSimulationControllerResult {
   readonly restartWithSeed: (seed: SimulationSeed) => void;
   readonly restartNewSeed: () => void;
   readonly selectEntity: (selection: EntitySelection | null) => void;
+  readonly setCameraMode: (mode: CameraMode) => void;
+  readonly setPopulationCaps: (caps: Partial<PopulationCaps>) => boolean;
 }
 
 /**
@@ -59,6 +69,9 @@ export function useSimulationController(
       onSelectEntity: (selection) => {
         controller.selectEntity(selection);
       },
+      onCameraModeChange: (mode) => {
+        controller.handleCameraModeChange(mode);
+      },
     });
 
     controller.attachRenderer(renderer);
@@ -101,5 +114,7 @@ export function useSimulationController(
     restartWithSeed: (seed) => controller.restartWithSeed(seed),
     restartNewSeed: () => controller.restartNewSeed(),
     selectEntity: (selection) => controller.selectEntity(selection),
+    setCameraMode: (mode) => controller.setCameraMode(mode),
+    setPopulationCaps: (caps) => controller.setPopulationCaps(caps),
   };
 }

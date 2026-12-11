@@ -3,21 +3,28 @@ import {
   SimulationController,
   type SimulationRendererAdapter,
 } from '../../../src/app/simulationController.ts';
+import type { CameraMode } from '../../../src/rendering/index.ts';
 import type { SimulationSpeed } from '../../../src/shared/types.ts';
 import { createSimulationEngine } from '../../../src/simulation/core/index.ts';
 
 function createMockRenderer(): SimulationRendererAdapter & {
   syncCalls: number;
   renderCalls: number;
+  renderDeltas: Array<number | undefined>;
   resetCalls: number;
   disposeCalls: number;
+  cameraMode: CameraMode;
+  cameraModeHistory: CameraMode[];
   selectedHistory: Array<unknown>;
 } {
   return {
     syncCalls: 0,
     renderCalls: 0,
+    renderDeltas: [],
     resetCalls: 0,
     disposeCalls: 0,
+    cameraMode: 'free',
+    cameraModeHistory: [],
     selectedHistory: [],
     sync() {
       this.syncCalls += 1;
@@ -25,11 +32,22 @@ function createMockRenderer(): SimulationRendererAdapter & {
     setSelectedEntity(selection) {
       this.selectedHistory.push(selection);
     },
-    render() {
+    getCameraMode() {
+      return this.cameraMode;
+    },
+    setCameraMode(mode) {
+      this.cameraMode = mode;
+      this.cameraModeHistory.push(mode);
+    },
+    render(deltaSeconds?: number) {
       this.renderCalls += 1;
+      this.renderDeltas.push(deltaSeconds);
     },
     reset() {
       this.resetCalls += 1;
+      if (this.cameraMode === 'follow') {
+        this.cameraMode = 'free';
+      }
     },
     dispose() {
       this.disposeCalls += 1;
@@ -264,5 +282,206 @@ describe('SimulationController (UI-01..UI-10, UI-20)', () => {
     expect(listener).toHaveBeenCalledTimes(3);
 
     controller.dispose();
+  });
+
+  it('coordinates camera mode bidirectionally with renderer and passes render dt while paused (V2-CAM-05)', () => {
+    const renderer = createMockRenderer();
+    const listener = vi.fn();
+    const controller = new SimulationController({
+      initialSeed: 606,
+      initialRunning: false,
+      initialSpeed: 1,
+    });
+    controller.attachRenderer(renderer);
+    controller.subscribe(listener);
+
+    expect(controller.getUiState().cameraMode).toBe('free');
+    const stepBefore = controller.engine.getSnapshot().clock.stepCount;
+
+    // UI -> Renderer
+    controller.setCameraMode('overhead');
+    expect(renderer.cameraMode).toBe('overhead');
+    expect(controller.getUiState().cameraMode).toBe('overhead');
+    expect(controller.engine.getSnapshot().clock.stepCount).toBe(stepBefore);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Renderer shortcut -> UI
+    renderer.cameraMode = 'follow';
+    controller.handleCameraModeChange('follow');
+    expect(controller.getUiState().cameraMode).toBe('follow');
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    // Render dt continues to be passed while paused
+    controller.tickFrame(1000);
+    controller.tickFrame(1050);
+    expect(controller.engine.getSnapshot().clock.stepCount).toBe(stepBefore);
+    expect(renderer.renderDeltas.at(-1)).toBeCloseTo(0.05, 6);
+
+    // Restart syncs renderer camera mode (follow exits to free on reset)
+    controller.restartSameSeed();
+    expect(controller.getUiState().cameraMode).toBe('free');
+
+    controller.dispose();
+  });
+
+  it('applies validated independent population caps while running or paused without killing or restarting, and preserves them on restart (V2 §20.4)', () => {
+    const renderer = createMockRenderer();
+    const listener = vi.fn();
+    const controller = new SimulationController({
+      initialSeed: 707,
+      initialRunning: false,
+      initialSpeed: 1,
+      generateRandomSeed: () => 808,
+    });
+    controller.attachRenderer(renderer);
+    controller.subscribe(listener);
+
+    expect(controller.getUiState().populationCaps).toEqual({
+      maxFlowers: 2000,
+      maxBees: 2000,
+    });
+    expect(controller.getUiState().snapshot.flowers.size).toBe(60);
+    expect(controller.getUiState().snapshot.bees.size).toBe(45);
+
+    // Advance a few steps while running
+    controller.play();
+    controller.tickFrame(0);
+    controller.tickFrame(50);
+    const stepsAfterRun = controller.engine.getSnapshot().clock.stepCount;
+    expect(stepsAfterRun).toBe(1);
+
+    // Lower flower cap below live population while running: no kills, no restart, bees unchanged
+    expect(controller.setPopulationCaps({ maxFlowers: 10 })).toBe(true);
+    expect(controller.getUiState().populationCaps).toEqual({
+      maxFlowers: 10,
+      maxBees: 2000,
+    });
+    expect(controller.getUiState().snapshot.config.population.maxFlowers).toBe(10);
+    expect(controller.getUiState().snapshot.flowers.size).toBe(60);
+    expect(controller.engine.getSnapshot().clock.stepCount).toBe(stepsAfterRun);
+
+    // Pause and lower bee cap below live population: works while paused, no kills, no restart
+    controller.pause();
+    const notificationsBeforeInvalid = listener.mock.calls.length;
+    expect(controller.setPopulationCaps({ maxBees: 7 })).toBe(true);
+    expect(controller.getUiState().populationCaps).toEqual({
+      maxFlowers: 10,
+      maxBees: 7,
+    });
+    expect(controller.getUiState().snapshot.bees.size).toBe(45);
+    expect(controller.engine.getSnapshot().clock.stepCount).toBe(stepsAfterRun);
+    expect(listener.mock.calls.length).toBe(notificationsBeforeInvalid + 1);
+
+    // Invalid cap values rejected without mutating active caps
+    const invalidInputs = [
+      { maxFlowers: 0 },
+      { maxFlowers: -5 },
+      { maxFlowers: 2001 },
+      { maxFlowers: 12.5 },
+      { maxFlowers: Number.NaN },
+      { maxBees: 0 },
+      { maxBees: 2001 },
+      { maxBees: Number.POSITIVE_INFINITY },
+    ];
+    const notificationsAfterValid = listener.mock.calls.length;
+    for (const invalid of invalidInputs) {
+      expect(controller.setPopulationCaps(invalid)).toBe(false);
+    }
+    expect(controller.getUiState().populationCaps).toEqual({
+      maxFlowers: 10,
+      maxBees: 7,
+    });
+    expect(listener.mock.calls.length).toBe(notificationsAfterValid);
+
+    // Restart preserves active cap values and caps initial populations
+    controller.restartSameSeed();
+    expect(controller.getUiState().populationCaps).toEqual({
+      maxFlowers: 10,
+      maxBees: 7,
+    });
+    expect(controller.getUiState().snapshot.flowers.size).toBe(10);
+    expect(controller.getUiState().snapshot.bees.size).toBe(7);
+
+    controller.restartNewSeed();
+    expect(controller.getUiState().populationCaps).toEqual({
+      maxFlowers: 10,
+      maxBees: 7,
+    });
+    expect(controller.getUiState().snapshot.flowers.size).toBe(10);
+    expect(controller.getUiState().snapshot.bees.size).toBe(7);
+
+    controller.dispose();
+  });
+
+  it('chooses a concrete random seed on launch when no explicit seed or engine is provided, while preserving explicit seed 0 and injected engines (UI-29, UI-30, UI-31)', () => {
+    const generatedSeeds = [748291, 912345];
+    let idx = 0;
+    const generateRandomSeed = vi.fn(() => {
+      const next = generatedSeeds[idx] ?? 999999;
+      idx += 1;
+      return next;
+    });
+
+    // Normal browser launch (no initialSeed, no engine) calls generateRandomSeed once
+    const controller = new SimulationController({
+      initialRunning: false,
+      generateRandomSeed,
+    });
+    expect(generateRandomSeed).toHaveBeenCalledTimes(1);
+    expect(controller.getUiState().snapshot.seed).toBe(748291);
+    const firstLaunchFlowers = Array.from(
+      controller.getUiState().snapshot.flowers.values(),
+    ).map((f) => ({ id: f.id, x: f.position.x, z: f.position.z, color: f.genome.color }));
+
+    // Blank-input random restart calls generateRandomSeed again with previous seed
+    controller.restartNewSeed();
+    expect(generateRandomSeed).toHaveBeenCalledTimes(2);
+    expect(generateRandomSeed).toHaveBeenLastCalledWith(748291);
+    expect(controller.getUiState().snapshot.seed).toBe(912345);
+
+    // Re-entering the previously displayed random seed reproduces the exact initial world
+    controller.restartWithSeed(748291);
+    expect(controller.getUiState().snapshot.seed).toBe(748291);
+    const reproducedFlowers = Array.from(
+      controller.getUiState().snapshot.flowers.values(),
+    ).map((f) => ({ id: f.id, x: f.position.x, z: f.position.z, color: f.genome.color }));
+    expect(reproducedFlowers).toEqual(firstLaunchFlowers);
+
+    // Explicit seed 0 is preserved on launch and on restart without calling generateRandomSeed
+    const unusedGenerator = vi.fn(() => 555555);
+    const zeroController = new SimulationController({
+      initialSeed: 0,
+      initialRunning: false,
+      generateRandomSeed: unusedGenerator,
+    });
+    expect(unusedGenerator).not.toHaveBeenCalled();
+    expect(zeroController.getUiState().snapshot.seed).toBe(0);
+    const zeroFlowers = Array.from(
+      zeroController.getUiState().snapshot.flowers.values(),
+    ).map((f) => ({ id: f.id, x: f.position.x, z: f.position.z }));
+
+    controller.restartWithSeed(0);
+    expect(controller.getUiState().snapshot.seed).toBe(0);
+    expect(
+      Array.from(controller.getUiState().snapshot.flowers.values()).map((f) => ({
+        id: f.id,
+        x: f.position.x,
+        z: f.position.z,
+      })),
+    ).toEqual(zeroFlowers);
+
+    // Injected engine is preserved without calling generateRandomSeed
+    const injectedEngine = createSimulationEngine(undefined, { seed: 'injected-seed' });
+    const injectedController = new SimulationController({
+      engine: injectedEngine,
+      initialRunning: false,
+      generateRandomSeed: unusedGenerator,
+    });
+    expect(unusedGenerator).not.toHaveBeenCalled();
+    expect(injectedController.getUiState().snapshot.seed).toBe('injected-seed');
+
+    controller.dispose();
+    zeroController.dispose();
+    injectedController.dispose();
   });
 });

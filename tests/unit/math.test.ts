@@ -12,6 +12,7 @@ import {
   getMidnightStepOfDay,
   getMidnightTime,
   getPollenProduction,
+  getTimeSinceMidnight,
   getTimeUntilDarkness,
   getWorldDetectionRadius,
   getWorldFlightSpeed,
@@ -104,23 +105,34 @@ describe('derived biological and environmental scale helpers', () => {
     expect(getWorldDetectionRadius(5.5)).toBeCloseTo(17.5, 10);
   });
 
-  it('resolves cosmetic day phases from timeOfDay per DESIGN.md §2.3', () => {
+  it('resolves cosmetic day phases from timeOfDay per DESIGN.md §2.3 (15/60/15/30)', () => {
     expect(getDayPhase(0)).toBe('dawn');
-    expect(getDayPhase(9.99)).toBe('dawn');
-    expect(getDayPhase(10)).toBe('daylight');
-    expect(getDayPhase(79.99)).toBe('daylight');
-    expect(getDayPhase(80)).toBe('sunset');
-    expect(getDayPhase(89.99)).toBe('sunset');
+    expect(getDayPhase(14.95)).toBe('dawn');
+    expect(getDayPhase(15)).toBe('daylight');
+    expect(getDayPhase(74.95)).toBe('daylight');
+    expect(getDayPhase(75)).toBe('sunset');
+    expect(getDayPhase(89.95)).toBe('sunset');
     expect(getDayPhase(90)).toBe('night');
-    expect(getDayPhase(119.99)).toBe('night');
+    expect(getDayPhase(119.95)).toBe('night');
     expect(getDayPhase(120)).toBe('dawn');
   });
 
-  it('computes darkness, midnight, and post-midnight helpers for default and custom lighting schedules', () => {
-    // Default schedule: dawn 10, daylight 70, sunset 10, night 30 -> darkness 90, midnight 105 (step 2100)
+  it('computes darkness, midnight, post-midnight, and midnight-offset display helpers for default and custom schedules', () => {
+    // Default schedule: dawn 15, daylight 60, sunset 15, night 30 -> darkness 90, midnight 105 (step 2100)
     expect(getDarknessStartTime()).toBe(90);
     expect(getMidnightTime()).toBe(105);
     expect(getMidnightStepOfDay()).toBe(2100);
+
+    // Midnight-based display time derived from integer step offset
+    expect(getTimeSinceMidnight(0)).toBeCloseTo(15, 10);
+    expect(getTimeSinceMidnight(300)).toBeCloseTo(30, 10);
+    expect(getTimeSinceMidnight(1500)).toBeCloseTo(90, 10);
+    expect(getTimeSinceMidnight(1800)).toBeCloseTo(105, 10);
+    expect(getTimeSinceMidnight(2099)).toBeCloseTo(119.95, 10);
+    expect(getTimeSinceMidnight(2100)).toBe(0);
+    expect(getTimeSinceMidnight(2399)).toBeCloseTo(14.95, 10);
+    expect(getTimeSinceMidnight(2400)).toBeCloseTo(15, 10);
+    expect(() => getTimeSinceMidnight(1.5)).toThrow();
 
     expect(getTimeUntilDarkness(0)).toBe(90);
     expect(getTimeUntilDarkness(80)).toBe(10);
@@ -157,6 +169,10 @@ describe('derived biological and environmental scale helpers', () => {
     expect(getDarknessStartTime(custom)).toBe(45);
     expect(getMidnightTime(custom)).toBe(52.5);
     expect(getMidnightStepOfDay(custom)).toBe(1050);
+    expect(getTimeSinceMidnight(0, custom)).toBeCloseTo(7.5, 10);
+    expect(getTimeSinceMidnight(1049, custom)).toBeCloseTo(59.95, 10);
+    expect(getTimeSinceMidnight(1050, custom)).toBe(0);
+    expect(getTimeSinceMidnight(1200, custom)).toBeCloseTo(7.5, 10);
     expect(getTimeUntilDarkness(40, custom)).toBe(5);
     expect(isDarkTime(45, custom)).toBe(true);
     expect(isPostMidnightTime(52.5, custom)).toBe(true);
@@ -172,6 +188,7 @@ describe('derived biological and environmental scale helpers', () => {
       },
     });
     expect(getMidnightStepOfDay(noNight)).toBe(0);
+    expect(getTimeSinceMidnight(300, noNight)).toBeCloseTo(15, 10);
     expect(isDarkTime(119.95, noNight)).toBe(false);
     expect(isPostMidnightTime(119.95, noNight)).toBe(false);
   });
@@ -186,50 +203,56 @@ describe('derived biological and environmental scale helpers', () => {
       day: 1,
       biologicalDay: 1,
       timeOfDay: 0,
+      timeSinceMidnight: 15,
       phase: 'dawn',
       isDark: false,
       isPostMidnightNight: false,
     });
 
-    // Night begins at step 1800 (90s), still biologicalDay 1 and pre-midnight
+    // Night begins at step 1800 (90s), still biologicalDay 1 and pre-midnight (01:45)
     const darknessStart = computeSimulationClock(1800);
     expect(darknessStart.day).toBe(1);
     expect(darknessStart.biologicalDay).toBe(1);
+    expect(darknessStart.timeSinceMidnight).toBeCloseTo(105, 10);
     expect(darknessStart.phase).toBe('night');
     expect(darknessStart.isDark).toBe(true);
     expect(darknessStart.isPostMidnightNight).toBe(false);
 
-    // Step 2099 (104.95s): immediately before first midnight
+    // Step 2099 (104.95s): immediately before first midnight (01:59)
     const beforeMidnight1 = computeSimulationClock(2099);
     expect(beforeMidnight1.day).toBe(1);
     expect(beforeMidnight1.biologicalDay).toBe(1);
+    expect(beforeMidnight1.timeSinceMidnight).toBeCloseTo(119.95, 10);
     expect(beforeMidnight1.isDark).toBe(true);
     expect(beforeMidnight1.isPostMidnightNight).toBe(false);
 
-    // Step 2100 (105s): first midnight -> biologicalDay increments to 2, lighting day stays 1
+    // Step 2100 (105s): first midnight -> biologicalDay increments to 2, timeSinceMidnight resets to 0
     const atMidnight1 = computeSimulationClock(2100);
     expect(atMidnight1.day).toBe(1);
     expect(atMidnight1.biologicalDay).toBe(2);
     expect(atMidnight1.stepOfDay).toBe(2100);
     expect(atMidnight1.timeOfDay).toBe(105);
+    expect(atMidnight1.timeSinceMidnight).toBe(0);
     expect(atMidnight1.phase).toBe('night');
     expect(atMidnight1.isDark).toBe(true);
     expect(atMidnight1.isPostMidnightNight).toBe(true);
 
-    // Step 2399 (119.95s): end of lighting day 1, post-midnight night, biologicalDay 2
+    // Step 2399 (119.95s): end of lighting day 1, post-midnight night, biologicalDay 2 (00:14)
     const beforeDay2 = computeSimulationClock(2399);
     expect(beforeDay2.day).toBe(1);
     expect(beforeDay2.biologicalDay).toBe(2);
     expect(beforeDay2.stepOfDay).toBe(2399);
+    expect(beforeDay2.timeSinceMidnight).toBeCloseTo(14.95, 10);
     expect(beforeDay2.phase).toBe('night');
     expect(beforeDay2.isDark).toBe(true);
     expect(beforeDay2.isPostMidnightNight).toBe(true);
 
-    // Step 2400 (120s): Day 2 sunrise -> lighting day increments to 2, biologicalDay remains 2
+    // Step 2400 (120s): Day 2 sunrise -> lighting day increments to 2, biologicalDay remains 2, 00:15 Dawn
     const atDay2Sunrise = computeSimulationClock(2400);
     expect(atDay2Sunrise.day).toBe(2);
     expect(atDay2Sunrise.biologicalDay).toBe(2);
     expect(atDay2Sunrise.stepOfDay).toBe(0);
+    expect(atDay2Sunrise.timeSinceMidnight).toBeCloseTo(15, 10);
     expect(atDay2Sunrise.phase).toBe('dawn');
     expect(atDay2Sunrise.isDark).toBe(false);
     expect(atDay2Sunrise.isPostMidnightNight).toBe(false);
@@ -238,6 +261,7 @@ describe('derived biological and environmental scale helpers', () => {
     const atMidnight2 = computeSimulationClock(4500);
     expect(atMidnight2.day).toBe(2);
     expect(atMidnight2.biologicalDay).toBe(3);
+    expect(atMidnight2.timeSinceMidnight).toBe(0);
     expect(atMidnight2.isDark).toBe(true);
     expect(atMidnight2.isPostMidnightNight).toBe(true);
 
@@ -247,6 +271,7 @@ describe('derived biological and environmental scale helpers', () => {
     expect(day101.biologicalDay).toBe(101);
     expect(day101.stepOfDay).toBe(0);
     expect(day101.timeOfDay).toBe(0);
+    expect(day101.timeSinceMidnight).toBeCloseTo(15, 10);
     expect(day101.elapsedTime).toBe(12000);
     expect(day101.phase).toBe('dawn');
     expect(day101.isDark).toBe(false);

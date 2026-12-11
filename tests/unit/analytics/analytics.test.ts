@@ -15,6 +15,7 @@ import type {
   DailyEventCounters,
   Flower,
   Hive,
+  ReadonlyBee,
   RgbColor,
   SimulationSnapshot,
 } from '../../../src/shared/types.ts';
@@ -42,11 +43,15 @@ function makeFlower(
   };
 }
 
+type TestSnapshotBee = Omit<Bee, 'visitedFlowerIdsToday'> & {
+  visitedFlowerIdsToday: readonly string[];
+};
+
 function makeBee(
   id: string,
   hiveId: string,
   overrides: Partial<Bee['genome']> = {},
-): Bee {
+): TestSnapshotBee {
   return {
     id,
     hiveId,
@@ -65,6 +70,7 @@ function makeBee(
     depositedNectarCredit: 3,
     pollenMemory: null,
     lastVisitedFlowerId: null,
+    visitedFlowerIdsToday: [],
     offspringCount: 1,
     genome: {
       preferredColor: { r: 255, g: 0, b: 0 },
@@ -117,7 +123,7 @@ function makeEvents(overrides: Partial<DailyEventCounters> = {}): DailyEventCoun
 
 function makeSnapshot(params: {
   flowers?: Flower[];
-  bees?: Bee[];
+  bees?: ReadonlyBee[];
   hives?: Hive[];
   events?: DailyEventCounters;
   stepCount?: number;
@@ -126,7 +132,7 @@ function makeSnapshot(params: {
   for (const f of params.flowers ?? []) {
     flowers.set(f.id, f);
   }
-  const bees = new Map<string, Bee>();
+  const bees = new Map<string, ReadonlyBee>();
   for (const b of params.bees ?? []) {
     bees.set(b.id, b);
   }

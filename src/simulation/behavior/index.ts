@@ -13,6 +13,7 @@ export {
   canCompleteCurrentHandlingBeforeDarkness,
   canCompleteVisitBeforeDarkness,
   estimateReturnTime,
+  hasMetDailyCollectionRestTarget,
   hasMetDailySurvivalQuota,
   shouldBeginPredictiveNightReturn,
 } from './nocturnal.ts';

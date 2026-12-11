@@ -4,8 +4,10 @@
  * and throttled React UI updates (ARCHITECTURE.md §7.2, §7.3, §10.4, §11).
  */
 
+import type { CameraMode } from '../rendering/index.ts';
 import type {
   EntitySelection,
+  PopulationCaps,
   SimulationSeed,
   SimulationSnapshot,
   SimulationSpeed,
@@ -13,7 +15,6 @@ import type {
 } from '../shared/types.ts';
 import {
   createSimulationEngine,
-  DEFAULT_SIMULATION_SEED,
   type SimulationEngine,
 } from '../simulation/core/index.ts';
 
@@ -21,7 +22,9 @@ import {
 export interface SimulationRendererAdapter {
   sync(snapshot: SimulationSnapshot): void;
   setSelectedEntity(selection: EntitySelection | null): void;
-  render(): void;
+  getCameraMode(): CameraMode;
+  setCameraMode(mode: CameraMode): void;
+  render(deltaSeconds?: number): void;
   reset(snapshot: SimulationSnapshot): void;
   dispose(): void;
 }
@@ -34,6 +37,8 @@ export interface SimulationControllerUiState {
   readonly isRunning: boolean;
   readonly speed: SimulationSpeed;
   readonly selectedEntity: EntitySelection | null;
+  readonly cameraMode: CameraMode;
+  readonly populationCaps: PopulationCaps;
 }
 
 export interface SimulationControllerOptions {
@@ -47,7 +52,7 @@ export interface SimulationControllerOptions {
   readonly now?: () => number;
   readonly requestFrame?: (cb: (timestampMs: number) => void) => number;
   readonly cancelFrame?: (handle: number) => void;
-  readonly generateRandomSeed?: () => SimulationSeed;
+  readonly generateRandomSeed?: (previousSeed?: SimulationSeed) => SimulationSeed;
 }
 
 const DEFAULT_MAX_FRAME_DELTA_SECONDS = 0.1;
@@ -61,9 +66,9 @@ function defaultNow(): number {
   return Date.now();
 }
 
-function defaultGenerateRandomSeed(previousSeed: SimulationSeed): number {
+function defaultGenerateRandomSeed(previousSeed?: SimulationSeed): number {
   let candidate = Math.floor(Math.random() * 999_999_999) + 1;
-  if (candidate === previousSeed) {
+  if (previousSeed !== undefined && candidate === previousSeed) {
     candidate = (candidate % 999_999_999) + 1;
   }
   return candidate;
@@ -76,6 +81,7 @@ export class SimulationController {
   private isRunning: boolean;
   private speed: SimulationSpeed;
   private selectedEntity: EntitySelection | null = null;
+  private cameraMode: CameraMode = 'free';
   private accumulatorSeconds = 0;
   private rafHandle: number | null = null;
   private lastFrameTimestampMs: number | null = null;
@@ -90,15 +96,23 @@ export class SimulationController {
   private readonly now: () => number;
   private readonly requestFrame: (cb: (timestampMs: number) => void) => number;
   private readonly cancelFrame: (handle: number) => void;
-  private readonly generateRandomSeed: (previousSeed: SimulationSeed) => SimulationSeed;
+  private readonly generateRandomSeed: (previousSeed?: SimulationSeed) => SimulationSeed;
   private readonly listeners = new Set<() => void>();
 
   constructor(options: SimulationControllerOptions = {}) {
-    this.engine =
-      options.engine ??
-      createSimulationEngine(undefined, {
-        seed: options.initialSeed ?? DEFAULT_SIMULATION_SEED,
+    this.generateRandomSeed = options.generateRandomSeed ?? defaultGenerateRandomSeed;
+
+    if (options.engine !== undefined) {
+      this.engine = options.engine;
+    } else {
+      const resolvedSeed =
+        options.initialSeed !== undefined
+          ? options.initialSeed
+          : this.generateRandomSeed(undefined);
+      this.engine = createSimulationEngine(undefined, {
+        seed: resolvedSeed,
       });
+    }
 
     this.isRunning = options.initialRunning ?? true;
     this.speed = options.initialSpeed ?? 1;
@@ -125,7 +139,6 @@ export class SimulationController {
           clearTimeout(handle);
         }
       });
-    this.generateRandomSeed = options.generateRandomSeed ?? defaultGenerateRandomSeed;
 
     this.lastKnownHistoryLength = this.engine.getStatisticsHistory().length;
     this.uiState = this.buildUiState();
@@ -135,6 +148,7 @@ export class SimulationController {
     const snapshot = this.engine.getSnapshot();
     const history = this.engine.getStatisticsHistory();
     const latestStatistics = this.engine.getLatestStatistics();
+    const populationCaps = Object.freeze({ ...this.engine.getPopulationCaps() });
     return Object.freeze({
       snapshot,
       history,
@@ -142,6 +156,8 @@ export class SimulationController {
       isRunning: this.isRunning,
       speed: this.speed,
       selectedEntity: this.selectedEntity,
+      cameraMode: this.cameraMode,
+      populationCaps,
     });
   }
 
@@ -179,7 +195,16 @@ export class SimulationController {
     if (renderer !== null) {
       renderer.sync(this.engine.getSnapshot());
       renderer.setSelectedEntity(this.selectedEntity);
-      renderer.render();
+      if (this.cameraMode !== renderer.getCameraMode()) {
+        renderer.setCameraMode(this.cameraMode);
+      }
+      const syncedMode = renderer.getCameraMode();
+      const modeChanged = syncedMode !== this.cameraMode;
+      this.cameraMode = syncedMode;
+      renderer.render(0);
+      if (modeChanged) {
+        this.emitUiUpdate(this.now());
+      }
     }
   }
 
@@ -252,7 +277,7 @@ export class SimulationController {
     const snapshot = this.engine.getSnapshot();
     if (this.renderer !== null) {
       this.renderer.sync(snapshot);
-      this.renderer.render();
+      this.renderer.render(dtSeconds);
     }
 
     const historyLength = this.engine.getStatisticsHistory().length;
@@ -314,7 +339,60 @@ export class SimulationController {
     }
     this.selectedEntity = selection;
     this.renderer?.setSelectedEntity(selection);
+    if (this.renderer !== null) {
+      this.cameraMode = this.renderer.getCameraMode();
+    }
     this.emitUiUpdate(this.now());
+  }
+
+  /**
+   * Switches presentation camera mode without mutating simulation state.
+   */
+  setCameraMode(mode: CameraMode): void {
+    if (this.disposed) {
+      return;
+    }
+    if (this.renderer !== null) {
+      this.renderer.setCameraMode(mode);
+      const nextMode = this.renderer.getCameraMode();
+      if (this.cameraMode !== nextMode) {
+        this.cameraMode = nextMode;
+        this.emitUiUpdate(this.now());
+      }
+      return;
+    }
+    if ((mode === 'free' || mode === 'overhead') && this.cameraMode !== mode) {
+      this.cameraMode = mode;
+      this.emitUiUpdate(this.now());
+    }
+  }
+
+  /**
+   * Synchronizes camera mode changes initiated by the renderer (e.g., O/F shortcuts
+   * or follow auto-exit on target death/reset) back into UI state.
+   */
+  handleCameraModeChange(mode: CameraMode): void {
+    if (this.disposed || this.cameraMode === mode) {
+      return;
+    }
+    this.cameraMode = mode;
+    this.emitUiUpdate(this.now());
+  }
+
+  /**
+   * Dispatches a validated global population cap update to the simulation engine.
+   * Works while running or paused, never kills living organisms or restarts, and
+   * returns false without mutating active caps if any supplied value is invalid.
+   */
+  setPopulationCaps(caps: Partial<PopulationCaps>): boolean {
+    if (this.disposed) {
+      return false;
+    }
+    const applied = this.engine.setPopulationCaps(caps);
+    if (applied) {
+      this.emitUiUpdate(this.now());
+    }
+    return applied;
   }
 
   restartWithSeed(seed: SimulationSeed): void {
@@ -329,7 +407,8 @@ export class SimulationController {
     if (this.renderer !== null) {
       this.renderer.setSelectedEntity(null);
       this.renderer.reset(snapshot);
-      this.renderer.render();
+      this.cameraMode = this.renderer.getCameraMode();
+      this.renderer.render(0);
     }
     this.emitUiUpdate(this.now());
   }

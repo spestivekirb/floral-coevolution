@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { DEFAULT_SIMULATION_CONFIG } from '../../shared/config.ts';
 import type {
   DayPhase,
@@ -36,13 +36,31 @@ function formatSeconds(totalSeconds: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
+/**
+ * Parses an optional seed field entry.
+ * Returns null for empty/whitespace-only input (signalling a fresh random seed),
+ * a safe integer number for integer strings (including "0" -> 0), or the trimmed string.
+ */
+export function parseSeedInput(raw: string): SimulationSeed | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (/^-?\d+$/.test(trimmed)) {
+    const asNumber = Number(trimmed);
+    if (Number.isSafeInteger(asNumber)) {
+      return asNumber;
+    }
+  }
+  return trimmed;
+}
+
 export function SimulationControls({
   isRunning,
   speed,
   supportedSpeeds = DEFAULT_SIMULATION_CONFIG.time.supportedSpeeds,
   seed,
   clock,
-  dayDuration = DEFAULT_SIMULATION_CONFIG.time.dayDuration,
   flowerPopulation,
   beePopulation,
   onTogglePlay,
@@ -50,26 +68,16 @@ export function SimulationControls({
   onRestartSameSeed,
   onRestartNewSeed,
 }: SimulationControlsProps) {
-  const [seedInput, setSeedInput] = useState<string>(String(seed));
+  const [seedInput, setSeedInput] = useState<string>('');
 
-  useEffect(() => {
-    setSeedInput(String(seed));
-  }, [seed]);
-
-  const handleRestartWithInputSeed = () => {
-    const trimmed = seedInput.trim();
-    if (trimmed.length === 0) {
-      onRestartSameSeed(seed);
+  const handleRestart = () => {
+    const parsedSeed = parseSeedInput(seedInput);
+    if (parsedSeed === null) {
+      setSeedInput('');
+      onRestartNewSeed();
       return;
     }
-    if (/^-?\d+$/.test(trimmed)) {
-      const asNumber = Number(trimmed);
-      if (Number.isSafeInteger(asNumber)) {
-        onRestartSameSeed(asNumber);
-        return;
-      }
-    }
-    onRestartSameSeed(trimmed);
+    onRestartSameSeed(parsedSeed);
   };
 
   return (
@@ -100,21 +108,14 @@ export function SimulationControls({
       </div>
 
       <div className="fc-controls-group fc-controls-clock" aria-label="Simulation clock">
-        <span className="fc-clock-day" title="Lighting cycle day (sunrise to sunrise)">
-          Day {clock.day}
+        <span className="fc-clock-day" title="Biological day (midnight to midnight)">
+          Day {clock.biologicalDay}
         </span>
-        <span
-          className="fc-clock-bio-day"
-          title="Biological accounting day (midnight to midnight)"
-        >
-          Bio Day {clock.biologicalDay}
-        </span>
-        <span className="fc-clock-time">
-          {formatSeconds(clock.timeOfDay)} / {formatSeconds(dayDuration)}
+        <span className="fc-clock-time" title="Time since midnight">
+          {formatSeconds(clock.timeSinceMidnight)}
         </span>
         <span className={`fc-phase-badge fc-phase-${clock.phase}`}>
           {PHASE_LABELS[clock.phase]}
-          {clock.isPostMidnightNight ? ' (Post-Midnight)' : ''}
         </span>
       </div>
 
@@ -128,6 +129,15 @@ export function SimulationControls({
       </div>
 
       <div className="fc-controls-group fc-controls-seed">
+        <span
+          className="fc-active-seed"
+          title="Active seed for the current run (copy into the Seed field to reproduce)"
+        >
+          Run seed:{' '}
+          <code className="fc-mono" data-testid="active-run-seed">
+            {String(seed)}
+          </code>
+        </span>
         <label className="fc-seed-label" htmlFor="fc-seed-input">
           Seed
         </label>
@@ -136,24 +146,23 @@ export function SimulationControls({
           className="fc-seed-input"
           type="text"
           value={seedInput}
+          placeholder="Random if blank"
           onChange={(event) => setSeedInput(event.target.value)}
-          aria-label="Simulation seed"
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              handleRestart();
+            }
+          }}
+          aria-label="Simulation seed (leave blank for random)"
         />
         <button
           type="button"
           className="fc-btn"
-          onClick={handleRestartWithInputSeed}
-          title="Restart simulation with the specified seed"
+          onClick={handleRestart}
+          title="Restart with the entered seed, or a fresh random seed when blank"
         >
-          Restart (Same Seed)
-        </button>
-        <button
-          type="button"
-          className="fc-btn"
-          onClick={onRestartNewSeed}
-          title="Restart simulation with a new random seed"
-        >
-          Restart (New Seed)
+          Restart
         </button>
       </div>
     </header>

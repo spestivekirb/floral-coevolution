@@ -1,9 +1,11 @@
 import type {
   Bee,
+  BeeBirthQueueOutcome,
   BeeGenome,
   DerivedSimulationConfig,
   EntityId,
   Flower,
+  FlowerBirthQueueOutcome,
   FlowerGenome,
   Hive,
   RgbColor,
@@ -65,8 +67,12 @@ export interface EcologyStepContext {
   getLivingHivePopulation(hiveId: EntityId): number;
   getEffectiveHivePopulation(hiveId: EntityId): number;
   getEffectiveHiveDailyBirths(hiveId: EntityId): number;
-  queueFlowerBirth(genome: FlowerGenome, position: Vec2): boolean;
-  queueBeeBirth(hiveId: EntityId, genome: BeeGenome): boolean;
+  getEffectiveFlowerPopulation(): number;
+  getEffectiveBeePopulation(): number;
+  canAdmitFlowerBirth(): boolean;
+  canAdmitBeeBirth(hiveId: EntityId): boolean;
+  queueFlowerBirth(genome: FlowerGenome, position: Vec2): FlowerBirthQueueOutcome;
+  queueBeeBirth(hiveId: EntityId, genome: BeeGenome): BeeBirthQueueOutcome;
   removeFlowerNow(flowerId: EntityId): void;
   removeBeeNow(beeId: EntityId, reason: BeeDeathReason): void;
 }
