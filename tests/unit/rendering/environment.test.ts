@@ -78,15 +78,15 @@ describe('Terrain (REN-08)', () => {
 describe('Day/Night Lighting (REN-13)', () => {
   it('derives phase strictly from timeOfDay across dawn, daylight, sunset and night', () => {
     expect(computeLightingState(0).phase).toBe('dawn');
-    expect(computeLightingState(5).phase).toBe('dawn');
-    expect(computeLightingState(9.99).phase).toBe('dawn');
+    expect(computeLightingState(7.5).phase).toBe('dawn');
+    expect(computeLightingState(14.99).phase).toBe('dawn');
 
-    expect(computeLightingState(10).phase).toBe('daylight');
+    expect(computeLightingState(15).phase).toBe('daylight');
     expect(computeLightingState(45).phase).toBe('daylight');
-    expect(computeLightingState(79.99).phase).toBe('daylight');
+    expect(computeLightingState(74.99).phase).toBe('daylight');
 
-    expect(computeLightingState(80).phase).toBe('sunset');
-    expect(computeLightingState(85).phase).toBe('sunset');
+    expect(computeLightingState(75).phase).toBe('sunset');
+    expect(computeLightingState(82.5).phase).toBe('sunset');
     expect(computeLightingState(89.99).phase).toBe('sunset');
 
     expect(computeLightingState(90).phase).toBe('night');
@@ -96,11 +96,11 @@ describe('Day/Night Lighting (REN-13)', () => {
 
   it('transitions smoothly at phase boundaries and is brighter in daylight than at night', () => {
     const dawnStart = computeLightingState(0);
-    const dawnMid = computeLightingState(5);
-    const dayStart = computeLightingState(10);
+    const dawnMid = computeLightingState(7.5);
+    const dayStart = computeLightingState(15);
     const midday = computeLightingState(45);
-    const sunsetStart = computeLightingState(80);
-    const sunsetMid = computeLightingState(85);
+    const sunsetStart = computeLightingState(75);
+    const sunsetMid = computeLightingState(82.5);
     const nightStart = computeLightingState(90);
     const nightEnd = computeLightingState(119.999);
 

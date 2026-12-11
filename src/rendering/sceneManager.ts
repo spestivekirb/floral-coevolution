@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { DEFAULT_SIMULATION_CONFIG } from '../shared/config.ts';
+import { getWorldDetectionRadius } from '../shared/math.ts';
 import type {
   DeepReadonly,
   EntityId,
@@ -12,10 +13,12 @@ import {
   type LightingState,
 } from './environment/index.ts';
 import {
+  AssignedHiveHighlight,
   createBeeModel,
   createFlowerModel,
   createHiveModel,
   ModelResourcePool,
+  RadiusIndicator,
   SelectionHighlight,
   updateBeeTransform,
   type ResourcePoolStats,
@@ -25,6 +28,21 @@ export interface SceneEntityCounts {
   readonly hives: number;
   readonly flowers: number;
   readonly bees: number;
+}
+
+/**
+ * Presentation-only snapshot of a selected entity's current 3D transform used
+ * by CameraController for entity pivots and follow mode.
+ */
+export interface CameraTargetInfo {
+  readonly selection: EntitySelection;
+  readonly position: THREE.Vector3;
+  readonly visible: boolean;
+  readonly footprintRadius: number;
+  /** Rendered Three.js Y-axis yaw for bees (local forward +Z). */
+  readonly renderedYaw?: number;
+  /** World position of the assigned hive when selection is a bee. */
+  readonly assignedHivePosition?: THREE.Vector3;
 }
 
 /**
@@ -38,9 +56,13 @@ export class SceneSynchronizer {
   readonly scene: THREE.Scene;
   readonly resourcePool: ModelResourcePool;
   readonly selectionHighlight: SelectionHighlight;
+  readonly radiusIndicator: RadiusIndicator;
+  readonly assignedHiveHighlight: AssignedHiveHighlight;
 
   private environment: EnvironmentRig;
   private environmentConfigSignature: string;
+  private lastConfig: DeepReadonly<SimulationConfig>;
+  private lastSnapshot: SimulationSnapshot | null = null;
   private readonly hivesGroup = new THREE.Group();
   private readonly flowersGroup = new THREE.Group();
   private readonly beesGroup = new THREE.Group();
@@ -57,6 +79,7 @@ export class SceneSynchronizer {
   ) {
     this.scene = new THREE.Scene();
     this.resourcePool = new ModelResourcePool();
+    this.lastConfig = config;
     this.environment = new EnvironmentRig(this.scene, config);
     this.environmentConfigSignature = getEnvironmentSignature(config);
 
@@ -69,7 +92,11 @@ export class SceneSynchronizer {
     this.scene.add(this.beesGroup);
 
     this.selectionHighlight = new SelectionHighlight(this.resourcePool);
+    this.radiusIndicator = new RadiusIndicator(this.resourcePool);
+    this.assignedHiveHighlight = new AssignedHiveHighlight(this.resourcePool);
     this.scene.add(this.selectionHighlight.mesh);
+    this.scene.add(this.radiusIndicator.mesh);
+    this.scene.add(this.assignedHiveHighlight.mesh);
   }
 
   /**
@@ -82,6 +109,8 @@ export class SceneSynchronizer {
       return;
     }
 
+    this.lastSnapshot = snapshot;
+    this.lastConfig = snapshot.config;
     this.environment.updateLighting(snapshot.clock.timeOfDay, snapshot.config);
 
     // 1. Synchronize hives
@@ -164,8 +193,9 @@ export class SceneSynchronizer {
     }
 
     this.clearEntities();
+    this.lastSnapshot = null;
     this.selectedEntity = null;
-    this.selectionHighlight.hide();
+    this.hideAllSelectionIndicators();
 
     const nextSignature = getEnvironmentSignature(snapshot.config);
     if (nextSignature !== this.environmentConfigSignature) {
@@ -192,6 +222,50 @@ export class SceneSynchronizer {
     }
   }
 
+  /**
+   * Resolves current world transform metadata for the given entity selection
+   * so CameraController can compute pivots and follow poses without mutating
+   * simulation state.
+   */
+  getCameraTargetInfo(
+    selection: EntitySelection | null = this.selectedEntity,
+  ): CameraTargetInfo | null {
+    if (selection === null) {
+      return null;
+    }
+    const target = this.getEntityObject(selection);
+    if (!target) {
+      return null;
+    }
+
+    const footprintRadius =
+      typeof target.userData.footprintRadius === 'number'
+        ? target.userData.footprintRadius
+        : selection.kind === 'bee'
+          ? 0.4
+          : 1.0;
+
+    if (selection.kind === 'bee') {
+      const beeData = this.lastSnapshot?.bees.get(selection.id);
+      const hiveObj = beeData ? this.hiveMeshes.get(beeData.hiveId) : undefined;
+      return {
+        selection: { kind: 'bee', id: selection.id },
+        position: target.position.clone(),
+        visible: target.visible,
+        footprintRadius,
+        renderedYaw: target.rotation.y,
+        assignedHivePosition: hiveObj ? hiveObj.position.clone() : undefined,
+      };
+    }
+
+    return {
+      selection: { kind: selection.kind, id: selection.id },
+      position: target.position.clone(),
+      visible: target.visible,
+      footprintRadius,
+    };
+  }
+
   getEntityCounts(): SceneEntityCounts {
     return {
       hives: this.hiveMeshes.size,
@@ -213,13 +287,16 @@ export class SceneSynchronizer {
       return;
     }
     this.clearEntities();
+    this.lastSnapshot = null;
     this.selectedEntity = null;
-    this.selectionHighlight.hide();
+    this.hideAllSelectionIndicators();
 
     this.scene.remove(this.hivesGroup);
     this.scene.remove(this.flowersGroup);
     this.scene.remove(this.beesGroup);
     this.scene.remove(this.selectionHighlight.mesh);
+    this.scene.remove(this.radiusIndicator.mesh);
+    this.scene.remove(this.assignedHiveHighlight.mesh);
 
     this.environment.dispose();
     this.resourcePool.dispose();
@@ -244,20 +321,76 @@ export class SceneSynchronizer {
     this.beeMeshes.clear();
   }
 
+  private hideAllSelectionIndicators(): void {
+    this.selectionHighlight.hide();
+    this.radiusIndicator.hide();
+    this.assignedHiveHighlight.hide();
+  }
+
   private updateSelectionHighlight(): void {
     if (this.selectedEntity === null) {
-      this.selectionHighlight.hide();
+      this.hideAllSelectionIndicators();
       return;
     }
 
     const target = this.getEntityObject(this.selectedEntity);
-    if (!target || !target.visible) {
-      this.selectionHighlight.hide();
+    if (!target) {
+      this.hideAllSelectionIndicators();
       return;
     }
 
+    const config = this.lastSnapshot?.config ?? this.lastConfig;
+
     if (this.selectedEntity.kind === 'bee') {
+      const beeData = this.lastSnapshot?.bees.get(this.selectedEntity.id);
+      const hiveId = beeData?.hiveId;
+      const hiveObj = hiveId ? this.hiveMeshes.get(hiveId) : undefined;
+
+      if (hiveId && hiveObj && hiveObj.visible) {
+        const hiveFootprintRadius =
+          typeof hiveObj.userData.footprintRadius === 'number'
+            ? hiveObj.userData.footprintRadius
+            : config.environment.hiveRadius;
+        this.assignedHiveHighlight.showAt(
+          hiveId,
+          hiveObj.position,
+          hiveFootprintRadius + 0.32,
+          0.1,
+        );
+      } else {
+        this.assignedHiveHighlight.hide();
+      }
+
+      if (!target.visible) {
+        // Resting bee: keep assigned hive highlight without revealing bee or external ring.
+        this.selectionHighlight.hide();
+        this.radiusIndicator.hide();
+        return;
+      }
+
       this.selectionHighlight.showAt(target.position, 0.55, 0);
+      if (beeData) {
+        const detectionRadius = getWorldDetectionRadius(
+          beeData.genome.detectionRadius,
+          config as SimulationConfig,
+        );
+        this.radiusIndicator.showAt(
+          target.position,
+          detectionRadius,
+          'detection',
+          0,
+        );
+      } else {
+        this.radiusIndicator.hide();
+      }
+      return;
+    }
+
+    this.assignedHiveHighlight.hide();
+
+    if (!target.visible) {
+      this.selectionHighlight.hide();
+      this.radiusIndicator.hide();
       return;
     }
 
@@ -266,6 +399,17 @@ export class SceneSynchronizer {
         ? target.userData.footprintRadius
         : 1.0;
     this.selectionHighlight.showAt(target.position, footprintRadius + 0.18, 0.08);
+
+    if (this.selectedEntity.kind === 'flower') {
+      this.radiusIndicator.showAt(
+        target.position,
+        config.placement.maxSeedDispersalRadius,
+        'dispersal',
+        0.12,
+      );
+    } else {
+      this.radiusIndicator.hide();
+    }
   }
 }
 

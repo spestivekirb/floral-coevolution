@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_SIMULATION_CONFIG } from '../../../src/shared/config.ts';
-import { computeSimulationClock } from '../../../src/shared/math.ts';
+import {
+  createSimulationConfig,
+  DEFAULT_SIMULATION_CONFIG,
+} from '../../../src/shared/config.ts';
+import {
+  computeSimulationClock,
+  getWorldDetectionRadius,
+} from '../../../src/shared/math.ts';
 import type {
   BeeBehaviorState,
   EntityId,
@@ -27,17 +33,23 @@ function createBee(
   z: number,
   heading = 0,
   state: BeeBehaviorState = 'searching',
+  options?: {
+    hiveId?: EntityId;
+    detectionRadius?: number;
+  },
 ): ReadonlyBee {
+  const detectionRadius = options?.detectionRadius ?? 5;
+  const remaining = 20 - detectionRadius - 5 - 5;
   return {
     id,
-    hiveId: 'hive-1',
+    hiveId: options?.hiveId ?? 'hive-1',
     genome: {
       preferredColor: { r: 200, g: 100, b: 50 },
       colorSelectivity: 0.3,
-      proboscisLength: 5,
+      proboscisLength: Math.max(1, Math.min(10, remaining)),
       bodyWidth: 5,
       flightSpeed: 5,
-      detectionRadius: 5,
+      detectionRadius,
     },
     birthTime: 0,
     exemptFromDailySurvival: false,
@@ -54,6 +66,7 @@ function createBee(
     depositedNectarCredit: 0,
     pollenMemory: null,
     lastVisitedFlowerId: null,
+    visitedFlowerIdsToday: [],
     offspringCount: 0,
   };
 }
@@ -104,10 +117,12 @@ function createHive(id: string, x: number, z: number): ReadonlyHive {
 
 function createSnapshot(options: {
   stepCount?: number;
+  config?: typeof DEFAULT_SIMULATION_CONFIG;
   hives?: readonly ReadonlyHive[];
   flowers?: readonly ReadonlyFlower[];
   bees?: readonly ReadonlyBee[];
 }): SimulationSnapshot {
+  const config = options.config ?? DEFAULT_SIMULATION_CONFIG;
   const hives = new Map<EntityId, ReadonlyHive>();
   for (const h of options.hives ?? []) hives.set(h.id, h);
 
@@ -119,11 +134,8 @@ function createSnapshot(options: {
 
   return {
     seed: 'test-seed',
-    config: DEFAULT_SIMULATION_CONFIG,
-    clock: computeSimulationClock(
-      options.stepCount ?? 0,
-      DEFAULT_SIMULATION_CONFIG,
-    ),
+    config,
+    clock: computeSimulationClock(options.stepCount ?? 0, config),
     hives,
     flowers,
     bees,
@@ -603,5 +615,181 @@ describe('Nocturnal & Resting Bees Presentation', () => {
 
     syncer.dispose();
     expect(syncer.getResourceStats().disposed).toBe(true);
+  });
+});
+
+describe('V2 Selection Indicators (V2-CAM-07 to V2-CAM-09)', () => {
+  it('V2-CAM-07: selected flower shows dispersal ring with configured maxSeedDispersalRadius centred on flower', () => {
+    const customConfig = createSimulationConfig({
+      placement: { maxSeedDispersalRadius: 7.5 },
+    });
+    const syncer = new SceneSynchronizer(customConfig);
+    syncer.sync(
+      createSnapshot({
+        config: customConfig,
+        flowers: [createFlower('flower-disp', 34, 62, 6)],
+      }),
+    );
+
+    syncer.setSelectedEntity({ kind: 'flower', id: 'flower-disp' });
+    expect(syncer.radiusIndicator.mesh.visible).toBe(true);
+    expect(syncer.radiusIndicator.kind).toBe('dispersal');
+    expect(syncer.radiusIndicator.radius).toBeCloseTo(7.5, 6);
+    expect(syncer.radiusIndicator.mesh.scale.x).toBeCloseTo(7.5, 6);
+    expect(syncer.radiusIndicator.mesh.scale.z).toBeCloseTo(7.5, 6);
+    expect(syncer.radiusIndicator.mesh.position.x).toBeCloseTo(34, 6);
+    expect(syncer.radiusIndicator.mesh.position.z).toBeCloseTo(62, 6);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(false);
+
+    syncer.dispose();
+  });
+
+  it('V2-CAM-08: selected bee shows actual detection radius ring following bee and distinct highlight on assigned hive only; resting bee hides external ring but keeps hive highlight', () => {
+    const syncer = new SceneSynchronizer(DEFAULT_SIMULATION_CONFIG);
+    const hive1 = createHive('hive-1', 20, 20);
+    const hive2 = createHive('hive-2', 80, 80);
+    const bee = createBee('bee-det', 35, 40, 0.5, 'searching', {
+      hiveId: 'hive-2',
+      detectionRadius: 8,
+    });
+
+    syncer.sync(
+      createSnapshot({
+        hives: [hive1, hive2],
+        bees: [bee],
+      }),
+    );
+
+    const expectedRadius = getWorldDetectionRadius(8, DEFAULT_SIMULATION_CONFIG);
+    syncer.setSelectedEntity({ kind: 'bee', id: 'bee-det' });
+
+    expect(syncer.radiusIndicator.mesh.visible).toBe(true);
+    expect(syncer.radiusIndicator.kind).toBe('detection');
+    expect(syncer.radiusIndicator.radius).toBeCloseTo(expectedRadius, 6);
+    expect(syncer.radiusIndicator.mesh.position.x).toBeCloseTo(35, 6);
+    expect(syncer.radiusIndicator.mesh.position.z).toBeCloseTo(40, 6);
+
+    // Assigned hive highlight targets hive-2 only, with distinct material from primary selection highlight
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(true);
+    expect(syncer.assignedHiveHighlight.hiveId).toBe('hive-2');
+    expect(syncer.assignedHiveHighlight.mesh.position.x).toBeCloseTo(80, 6);
+    expect(syncer.assignedHiveHighlight.mesh.position.z).toBeCloseTo(80, 6);
+    expect(syncer.assignedHiveHighlight.mesh.material).not.toBe(
+      syncer.selectionHighlight.mesh.material,
+    );
+
+    // Bee moves -> detection ring follows bee position
+    syncer.sync(
+      createSnapshot({
+        hives: [hive1, hive2],
+        bees: [
+          createBee('bee-det', 55, 65, 1.1, 'travelling_to_flower', {
+            hiveId: 'hive-2',
+            detectionRadius: 8,
+          }),
+        ],
+      }),
+    );
+    expect(syncer.radiusIndicator.mesh.position.x).toBeCloseTo(55, 6);
+    expect(syncer.radiusIndicator.mesh.position.z).toBeCloseTo(65, 6);
+
+    // Resting bee -> external detection ring & primary ring hide, hive highlight stays visible
+    syncer.sync(
+      createSnapshot({
+        hives: [hive1, hive2],
+        bees: [
+          createBee('bee-det', 80, 80, 0, 'resting_in_hive', {
+            hiveId: 'hive-2',
+            detectionRadius: 8,
+          }),
+        ],
+      }),
+    );
+    expect(syncer.selectionHighlight.mesh.visible).toBe(false);
+    expect(syncer.radiusIndicator.mesh.visible).toBe(false);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(true);
+    expect(syncer.assignedHiveHighlight.hiveId).toBe('hive-2');
+
+    // Bee wakes at sunrise -> detection ring reappears at new position
+    syncer.sync(
+      createSnapshot({
+        hives: [hive1, hive2],
+        bees: [
+          createBee('bee-det', 78, 76, -0.5, 'searching', {
+            hiveId: 'hive-2',
+            detectionRadius: 8,
+          }),
+        ],
+      }),
+    );
+    expect(syncer.selectionHighlight.mesh.visible).toBe(true);
+    expect(syncer.radiusIndicator.mesh.visible).toBe(true);
+    expect(syncer.radiusIndicator.mesh.position.x).toBeCloseTo(78, 6);
+    expect(syncer.radiusIndicator.mesh.position.z).toBeCloseTo(76, 6);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(true);
+
+    syncer.dispose();
+  });
+
+  it('V2-CAM-09: indicators are non-pickable and clean up on selection clear, change, target death, and reset', () => {
+    const syncer = new SceneSynchronizer(DEFAULT_SIMULATION_CONFIG);
+    const hive = createHive('hive-1', 25, 25);
+    const flower = createFlower('flower-1', 50, 50, 5);
+    const bee = createBee('bee-1', 40, 40, 0, 'searching', {
+      hiveId: 'hive-1',
+      detectionRadius: 6,
+    });
+
+    syncer.sync(createSnapshot({ hives: [hive], flowers: [flower], bees: [bee] }));
+    syncer.setSelectedEntity({ kind: 'bee', id: 'bee-1' });
+
+    // Indicators are NOT in getPickableObjects() and never produce raycast hits even if raycast directly
+    const pickables = syncer.getPickableObjects();
+    expect(pickables).not.toContain(syncer.selectionHighlight.mesh);
+    expect(pickables).not.toContain(syncer.radiusIndicator.mesh);
+    expect(pickables).not.toContain(syncer.assignedHiveHighlight.mesh);
+
+    const raycaster = new THREE.Raycaster(
+      new THREE.Vector3(40, 20, 40),
+      new THREE.Vector3(0, -1, 0),
+    );
+    syncer.scene.updateMatrixWorld(true);
+    const indicatorHits = raycaster.intersectObjects([
+      syncer.selectionHighlight.mesh,
+      syncer.radiusIndicator.mesh,
+      syncer.assignedHiveHighlight.mesh,
+    ]);
+    expect(indicatorHits).toHaveLength(0);
+
+    // Selection change to hive removes bee indicators
+    syncer.setSelectedEntity({ kind: 'hive', id: 'hive-1' });
+    expect(syncer.radiusIndicator.mesh.visible).toBe(false);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(false);
+    expect(syncer.selectionHighlight.mesh.visible).toBe(true);
+
+    // Selection clear hides all indicators
+    syncer.setSelectedEntity(null);
+    expect(syncer.selectionHighlight.mesh.visible).toBe(false);
+    expect(syncer.radiusIndicator.mesh.visible).toBe(false);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(false);
+
+    // Target death removes all indicators
+    syncer.setSelectedEntity({ kind: 'bee', id: 'bee-1' });
+    expect(syncer.radiusIndicator.mesh.visible).toBe(true);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(true);
+    syncer.sync(createSnapshot({ hives: [hive], flowers: [flower], bees: [] }));
+    expect(syncer.selectionHighlight.mesh.visible).toBe(false);
+    expect(syncer.radiusIndicator.mesh.visible).toBe(false);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(false);
+
+    // Reset removes all indicators
+    syncer.setSelectedEntity({ kind: 'flower', id: 'flower-1' });
+    expect(syncer.radiusIndicator.mesh.visible).toBe(true);
+    syncer.reset(createSnapshot({ hives: [hive], flowers: [flower], bees: [] }));
+    expect(syncer.selectionHighlight.mesh.visible).toBe(false);
+    expect(syncer.radiusIndicator.mesh.visible).toBe(false);
+    expect(syncer.assignedHiveHighlight.mesh.visible).toBe(false);
+
+    syncer.dispose();
   });
 });

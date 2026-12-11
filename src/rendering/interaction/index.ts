@@ -1,4 +1,10 @@
-export { CameraController } from './cameraController.ts';
+export {
+  CameraController,
+  shouldIgnoreCameraShortcutTarget,
+  type CameraControllerOptions,
+  type CameraMode,
+  type CameraPose,
+} from './cameraController.ts';
 export {
   EntityPicker,
   findEntitySelectionFromObject,

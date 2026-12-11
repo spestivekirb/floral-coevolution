@@ -6,12 +6,17 @@ import type {
   SimulationConfig,
   SimulationSnapshot,
 } from '../shared/types.ts';
-import { CameraController, EntityPicker } from './interaction/index.ts';
+import {
+  CameraController,
+  EntityPicker,
+  type CameraMode,
+} from './interaction/index.ts';
 import { SceneSynchronizer } from './sceneManager.ts';
 
 export interface SimulationRendererOptions {
   readonly config?: DeepReadonly<SimulationConfig>;
   readonly onSelectEntity?: (selection: EntitySelection | null) => void;
+  readonly onCameraModeChange?: (mode: CameraMode) => void;
   readonly antialias?: boolean;
   readonly maxPixelRatio?: number;
 }
@@ -66,6 +71,11 @@ export class SimulationRenderer {
       width,
       height,
       config,
+      {
+        onCameraModeChange: options.onCameraModeChange,
+        getTargetInfo: (selection) =>
+          this.synchronizer.getCameraTargetInfo(selection),
+      },
     );
     this.entityPicker = new EntityPicker({
       domElement: this.renderer.domElement,
@@ -80,6 +90,7 @@ export class SimulationRenderer {
       return;
     }
     this.synchronizer.sync(snapshot);
+    this.cameraController.syncTarget();
   }
 
   setSelectedEntity(selection: EntitySelection | null): void {
@@ -87,13 +98,25 @@ export class SimulationRenderer {
       return;
     }
     this.synchronizer.setSelectedEntity(selection);
+    this.cameraController.setSelectedEntity(selection);
   }
 
-  render(): void {
+  getCameraMode(): CameraMode {
+    return this.cameraController.getCameraMode();
+  }
+
+  setCameraMode(mode: CameraMode): void {
     if (this.disposed) {
       return;
     }
-    this.cameraController.update();
+    this.cameraController.setCameraMode(mode);
+  }
+
+  render(deltaSeconds?: number): void {
+    if (this.disposed) {
+      return;
+    }
+    this.cameraController.update(deltaSeconds);
     this.renderer.render(
       this.synchronizer.scene,
       this.cameraController.camera,
@@ -115,6 +138,7 @@ export class SimulationRenderer {
       return;
     }
     this.synchronizer.reset(snapshot);
+    this.cameraController.reset(snapshot.config);
   }
 
   dispose(): void {
@@ -151,6 +175,7 @@ export {
 } from './environment/index.ts';
 
 export {
+  AssignedHiveHighlight,
   createBeeModel,
   createFlowerModel,
   createHiveModel,
@@ -158,9 +183,11 @@ export {
   getPetalColorKey,
   measureHorizontalFootprint,
   ModelResourcePool,
+  RadiusIndicator,
   SelectionHighlight,
   updateBeeTransform,
   type HorizontalFootprintMeasurement,
+  type RadiusIndicatorKind,
   type ResourcePoolStats,
 } from './models/index.ts';
 
@@ -171,7 +198,15 @@ export {
   isObjectVisible,
   isPointerClick,
   pickEntityFromIntersections,
+  shouldIgnoreCameraShortcutTarget,
+  type CameraControllerOptions,
+  type CameraMode,
+  type CameraPose,
   type EntityPickerOptions,
 } from './interaction/index.ts';
 
-export { SceneSynchronizer, type SceneEntityCounts } from './sceneManager.ts';
+export {
+  SceneSynchronizer,
+  type CameraTargetInfo,
+  type SceneEntityCounts,
+} from './sceneManager.ts';
