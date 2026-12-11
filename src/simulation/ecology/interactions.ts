@@ -43,9 +43,11 @@ export interface FlowerReproductionResult {
   readonly probability: number;
   readonly reason:
     | 'darkness'
+    | 'duplicate_visit'
     | 'no_pollen'
     | 'self_pollination'
     | 'probability_failed'
+    | 'population_cap'
     | 'no_space'
     | 'succeeded';
   readonly offspringGenome?: FlowerGenome;
@@ -54,6 +56,7 @@ export interface FlowerReproductionResult {
 
 /** Full outcome of resolving a completed flower visit in DESIGN.md §8.5 order. */
 export interface FlowerVisitResolutionResult {
+  readonly duplicateSkipped: boolean;
   readonly nectar: NectarExtractionResult;
   readonly reproduction: FlowerReproductionResult;
   readonly pollenPickup: PollenPickupResult;
@@ -207,6 +210,18 @@ export function attemptFlowerReproduction(
     };
   }
 
+  // Enforce global flower cap before spatial search so cap rejections never
+  // report a placement failure or increment flowerReproductionSpaceFailures (DESIGN.md §9.1).
+  if (!ctx.canAdmitFlowerBirth()) {
+    return {
+      attempted: true,
+      succeeded: false,
+      spaceFailed: false,
+      probability,
+      reason: 'population_cap',
+    };
+  }
+
   // Offspring genome must be generated before determining required growing space (DESIGN.md §8.6).
   const offspringGenome = genetics.createFlowerOffspringGenome(
     memory.flowerGenome,
@@ -219,10 +234,31 @@ export function attemptFlowerReproduction(
     offspringGenome.petalSize,
   );
 
-  if (
-    offspringPosition === null ||
-    !ctx.queueFlowerBirth(offspringGenome, offspringPosition)
-  ) {
+  if (offspringPosition === null) {
+    ctx.world.dailyEvents.flowerReproductionSpaceFailures += 1;
+    return {
+      attempted: true,
+      succeeded: false,
+      spaceFailed: true,
+      probability,
+      reason: 'no_space',
+      offspringGenome,
+    };
+  }
+
+  const queueOutcome = ctx.queueFlowerBirth(offspringGenome, offspringPosition);
+  if (queueOutcome === 'population_cap') {
+    return {
+      attempted: true,
+      succeeded: false,
+      spaceFailed: false,
+      probability,
+      reason: 'population_cap',
+      offspringGenome,
+    };
+  }
+
+  if (queueOutcome !== 'queued') {
     ctx.world.dailyEvents.flowerReproductionSpaceFailures += 1;
     return {
       attempted: true,
@@ -270,38 +306,11 @@ export function attemptPollenPickup(
 }
 
 /**
- * Resolves a completed flower visit in the exact 5-step sequence required by
- * DESIGN.md §8.5:
- *   1. Attempt nectar extraction.
- *   2. Attempt reproduction using pollen from the previous flower.
- *   3. Attempt pollen pickup from the current flower.
- *   4. Replace the bee's pollen memory and record lastVisitedFlowerId.
- *   5. Evaluate whether the bee must return to its hive or resume searching.
+ * Evaluates step 5 of visit resolution: clears visit handling fields and
+ * selects the bee's next behavioural state according to carry threshold,
+ * predictive return, and darkness/midnight rules.
  */
-export function resolveFlowerVisit(
-  bee: Bee,
-  flower: Flower,
-  ctx: EcologyStepContext,
-  genetics: EcologyGeneticsProvider,
-): FlowerVisitResolutionResult {
-  // Step 1: Nectar extraction
-  const nectar = attemptNectarExtraction(bee, flower, ctx);
-
-  // Step 2: Flower reproduction using previous pollen memory
-  const reproduction = attemptFlowerReproduction(bee, flower, ctx, genetics);
-
-  // Step 3: Pollen pickup from the current flower
-  const pollenPickup = attemptPollenPickup(bee, flower, ctx);
-
-  // Step 4: Replace pollen memory (even on failed pickup) and record last visited flower
-  bee.pollenMemory = {
-    flowerId: flower.id,
-    flowerGenome: cloneFlowerGenome(flower.genome),
-    hasPollen: pollenPickup.succeeded,
-  };
-  bee.lastVisitedFlowerId = flower.id;
-
-  // Step 5: Clear visit handling state and evaluate daytime/nocturnal return rules
+function finalizeVisitState(bee: Bee, ctx: EcologyStepContext): boolean {
   bee.targetFlowerId = null;
   bee.exploreTarget = null;
   bee.handlingRemaining = 0;
@@ -329,9 +338,77 @@ export function resolveFlowerVisit(
     bee.state = 'searching';
   }
 
-  const returnedToHive = shouldReturnForNight || hitCarryThreshold;
+  return shouldReturnForNight || hitCarryThreshold;
+}
+
+/**
+ * Resolves a completed flower visit in the exact 5-step sequence required by
+ * DESIGN.md §8.5:
+ *   1. Attempt nectar extraction.
+ *   2. Attempt reproduction using pollen from the previous flower.
+ *   3. Attempt pollen pickup from the current flower.
+ *   4. Replace the bee's pollen memory and record the completed daily flower visit.
+ *   5. Evaluate whether the bee must return to its hive or resume searching.
+ *
+ * Enforces the daily one-visit-per-flower-ID guard (DESIGN.md §6.6,
+ * ARCHITECTURE.md §5.4): if `bee.visitedFlowerIdsToday` already contains
+ * `flower.id`, the duplicate resolution exits early with zero nectar,
+ * pollination, pollen-memory, statistics, or interaction RNG effects.
+ */
+export function resolveFlowerVisit(
+  bee: Bee,
+  flower: Flower,
+  ctx: EcologyStepContext,
+  genetics: EcologyGeneticsProvider,
+): FlowerVisitResolutionResult {
+  if (bee.visitedFlowerIdsToday.has(flower.id)) {
+    const returnedToHive = finalizeVisitState(bee, ctx);
+    return {
+      duplicateSkipped: true,
+      nectar: {
+        succeeded: false,
+        depleted: flower.remainingNectarVisits <= 0,
+        probability: 0,
+        nectarExtracted: 0,
+      },
+      reproduction: {
+        attempted: false,
+        succeeded: false,
+        spaceFailed: false,
+        probability: 0,
+        reason: 'duplicate_visit',
+      },
+      pollenPickup: {
+        succeeded: false,
+        probability: 0,
+      },
+      returnedToHive,
+    };
+  }
+
+  // Step 1: Nectar extraction
+  const nectar = attemptNectarExtraction(bee, flower, ctx);
+
+  // Step 2: Flower reproduction using previous pollen memory
+  const reproduction = attemptFlowerReproduction(bee, flower, ctx, genetics);
+
+  // Step 3: Pollen pickup from the current flower
+  const pollenPickup = attemptPollenPickup(bee, flower, ctx);
+
+  // Step 4: Replace pollen memory (even on failed pickup) and record completed daily visit
+  bee.pollenMemory = {
+    flowerId: flower.id,
+    flowerGenome: cloneFlowerGenome(flower.genome),
+    hasPollen: pollenPickup.succeeded,
+  };
+  bee.lastVisitedFlowerId = flower.id;
+  bee.visitedFlowerIdsToday.add(flower.id);
+
+  // Step 5: Clear visit handling state and evaluate daytime/nocturnal return rules
+  const returnedToHive = finalizeVisitState(bee, ctx);
 
   return {
+    duplicateSkipped: false,
     nectar,
     reproduction,
     pollenPickup,
@@ -365,8 +442,6 @@ export function resolveHiveDeposit(
 
   const cost = ctx.config.reproduction.beeReproductionCost;
   const probability = ctx.config.reproduction.beeReproductionProbability;
-  const maxBeesPerHive = ctx.config.population.maxBeesPerHive;
-  const maxDailyBirthsPerHive = ctx.config.population.maxDailyBirthsPerHive;
 
   let reproductionAttempts = 0;
   let birthsQueued = 0;
@@ -381,13 +456,7 @@ export function resolveHiveDeposit(
       continue;
     }
 
-    const effectivePopulation = ctx.getEffectiveHivePopulation(hive.id);
-    const effectiveDailyBirths = ctx.getEffectiveHiveDailyBirths(hive.id);
-    const limitsPermitBirth =
-      effectivePopulation < maxBeesPerHive &&
-      effectiveDailyBirths < maxDailyBirthsPerHive;
-
-    if (!limitsPermitBirth) {
+    if (!ctx.canAdmitBeeBirth(hive.id)) {
       ctx.world.dailyEvents.beeReproductionLimitFailures += 1;
       limitFailures += 1;
       continue;
@@ -398,9 +467,9 @@ export function resolveHiveDeposit(
       ctx.rng,
       ctx.config,
     );
-    const queued = ctx.queueBeeBirth(hive.id, offspringGenome);
+    const queueOutcome = ctx.queueBeeBirth(hive.id, offspringGenome);
 
-    if (queued) {
+    if (queueOutcome === 'queued') {
       bee.offspringCount += 1;
       birthsQueued += 1;
     } else {
@@ -409,14 +478,10 @@ export function resolveHiveDeposit(
     }
   }
 
-  // Enter resting_in_hive on night returns or nocturnal deposits when quota is met / post-midnight;
-  // otherwise resume foraging immediately.
-  const { clock } = ctx.world;
-  const shouldRestInHive =
-    isNightReturn ||
-    (clock.isDark &&
-      (clock.isPostMidnightNight ||
-        hasMetDailySurvivalQuota(bee, ctx.config)));
+  // Any arrival and deposit during darkness rests until sunrise (including
+  // below-quota ordinary deposits before midnight), and any night-return
+  // deposit rests even if it arrived before darkness (DESIGN.md §6.9).
+  const shouldRestInHive = isNightReturn || ctx.world.clock.isDark;
 
   bee.state = shouldRestInHive ? 'resting_in_hive' : 'searching';
   bee.targetFlowerId = null;

@@ -619,35 +619,142 @@ describe('Nighttime deposition, resting, midnight processing, and sunrise wake (
     expect(world.dailyEvents.successfulNectarExtractions).toBe(0);
   });
 
-  it('resolveHiveDeposit allows below-quota daytime/pre-midnight non-night-return bee to resume searching, while night return rests', () => {
+  it('ECO-95, ECO-96, ECO-97: any arrival & deposit during darkness rests until sunrise (including below-quota ordinary deposits), while pre-darkness ordinary deposits resume searching and night-returns rest', () => {
     const hive = makeHive('hive-1', { position: { x: 20, z: 50 } });
     const genetics = makeMockGenetics();
 
-    // Below-quota bee returning normally during pre-midnight darkness (e.g. 4 carried from yesterday + 1 today)
-    const beeBelowQuota = makeBee('bee-1', hive.id, {
+    // 1. Before darkness (step 1799, t=89.95s, sunset, isDark=false):
+    //    ordinary deposit resumes searching; predictive night return rests (ECO-95)
+    const beeDayOrdinary = makeBee('bee-day-ord', hive.id, {
       carriedNectar: 5,
       dailyNectarCollected: 1,
+    });
+    const beePreDarkNightReturn = makeBee('bee-predark-night', hive.id, {
+      carriedNectar: 3,
+      dailyNectarCollected: 3,
+    });
+    const worldBeforeDark = makeWorldState({
+      hives: [hive],
+      bees: [beeDayOrdinary, beePreDarkNightReturn],
+      stepCount: 1799,
+    });
+    expect(worldBeforeDark.clock.phase).toBe('sunset');
+    expect(worldBeforeDark.clock.isDark).toBe(false);
+    const hBeforeDark = makeMockStepContext({
+      world: worldBeforeDark,
+      rng: createControlledRng({ defaultBool: false }),
+    });
+    resolveHiveDeposit(beeDayOrdinary, hive, hBeforeDark.ctx, genetics, false);
+    expect(beeDayOrdinary.state).toBe('searching');
+
+    resolveHiveDeposit(
+      beePreDarkNightReturn,
+      hive,
+      hBeforeDark.ctx,
+      genetics,
+      true,
+    );
+    expect(beePreDarkNightReturn.state).toBe('resting_in_hive');
+
+    // 2. Exact darkness onset (step 1800, t=90.0s, isDark=true):
+    //    ordinary deposit rests regardless of quota (ECO-97)
+    const beeAtDarkOnset = makeBee('bee-onset', hive.id, {
+      carriedNectar: 5,
+      dailyNectarCollected: 1,
+    });
+    const worldOnset = makeWorldState({
+      hives: [hive],
+      bees: [beeAtDarkOnset],
+      stepCount: 1800,
+    });
+    expect(worldOnset.clock.isDark).toBe(true);
+    const hOnset = makeMockStepContext({
+      world: worldOnset,
+      rng: createControlledRng({ defaultBool: false }),
+    });
+    resolveHiveDeposit(beeAtDarkOnset, hive, hOnset.ctx, genetics, false);
+    expect(beeAtDarkOnset.carriedNectar).toBe(0);
+    expect(beeAtDarkOnset.state).toBe('resting_in_hive');
+
+    // 3. Pre-midnight darkness (step 1900, t=95s, isDark=true, isPostMidnightNight=false):
+    //    below-quota bee making ordinary deposit with carry-over nectar rests AND still faces midnight survival (ECO-96)
+    const beeBelowQuota = makeBee('bee-1', hive.id, {
+      position: { x: 20.1, z: 50 },
+      state: 'returning_to_hive',
+      carriedNectar: 5,
+      dailyNectarCollected: 1,
+      exemptFromDailySurvival: false,
     });
     const worldNight = makeWorldState({
       hives: [hive],
       bees: [beeBelowQuota],
-      stepCount: 1900, // t = 95s (isDark=true, isPostMidnightNight=false)
+      stepCount: 1900,
     });
     const hNight = makeMockStepContext({
       world: worldNight,
       rng: createControlledRng({ defaultBool: false }),
     });
-    resolveHiveDeposit(beeBelowQuota, hive, hNight.ctx, genetics, false);
-    expect(beeBelowQuota.state).toBe('searching');
+    const delegate = createEcologyStepDelegate(genetics);
+    delegate.updateBeesAndInteractions(hNight.ctx);
+    expect(beeBelowQuota.carriedNectar).toBe(0);
+    expect(beeBelowQuota.state).toBe('resting_in_hive');
 
-    // Same clock, but arriving from night return (isNightReturn = true) -> rests!
-    const beeNightReturn = makeBee('bee-2', hive.id, {
-      carriedNectar: 3,
+    // Midnight survival still starves the resting below-quota bee!
+    worldNight.clock = computeSimulationClock(2100, worldNight.config);
+    processDailyBoundary(hNight.ctx, () => {});
+    expect(worldNight.bees.has('bee-1')).toBe(false);
+    expect(hNight.removedBees).toEqual([{ id: 'bee-1', reason: 'starvation' }]);
+  });
+
+  it('dawn and sunset retain daylight pollination rules and predictive return remains tied to darkness (90s), not sunset (75s)', () => {
+    const hive = makeHive('hive-1', { position: { x: 20, z: 50 } });
+    const receiver = makeFlower('f-recv', {
+      position: { x: 50, z: 50 },
+      genome: makeFlowerGenome({ reproductiveInvestment: 0.6 }),
+    });
+    const genetics = makeMockGenetics();
+
+    // Dawn (step 100 = 5s) and Sunset (step 1500 = 75s): pollination allowed (ECO-106)
+    for (const [step, expectedPhase] of [
+      [100, 'dawn'],
+      [1500, 'sunset'],
+    ] as const) {
+      const bee = makeBee(`bee-${expectedPhase}`, hive.id, {
+        position: { x: 50, z: 50 },
+        dailyNectarCollected: 3,
+        pollenMemory: {
+          flowerId: 'f-donor',
+          flowerGenome: makeFlowerGenome(),
+          hasPollen: true,
+        },
+      });
+      const world = makeWorldState({
+        hives: [hive],
+        flowers: [receiver],
+        bees: [bee],
+        stepCount: step,
+      });
+      expect(world.clock.phase).toBe(expectedPhase);
+      expect(world.clock.isDark).toBe(false);
+
+      const h = makeMockStepContext({
+        world,
+        rng: createControlledRng({ defaultBool: true }),
+      });
+      const repro = attemptFlowerReproduction(bee, receiver, h.ctx, genetics);
+      expect(repro.succeeded).toBe(true);
+    }
+
+    // Predictive return at t=75s (sunset start, 15s until darkness): d=30u, v=2.5 -> 12s return < 15s -> does NOT depart early!
+    const beeAtSunset = makeBee('bee-sunset', hive.id, {
+      position: { x: 50, z: 50 },
       dailyNectarCollected: 3,
     });
-    worldNight.bees.set(beeNightReturn.id, beeNightReturn);
-    resolveHiveDeposit(beeNightReturn, hive, hNight.ctx, genetics, true);
-    expect(beeNightReturn.state).toBe('resting_in_hive');
+    const sunsetClock = computeSimulationClock(1500);
+    expect(sunsetClock.phase).toBe('sunset');
+    expect(shouldBeginPredictiveNightReturn(beeAtSunset, hive, sunsetClock)).toBe(
+      false,
+    );
   });
 
   it('midnight boundary evaluates survival, captures pre-reset snapshot, resets counters, replenishes flowers, and enforces post-midnight return for ALL surviving bees outside hive', () => {
@@ -673,6 +780,8 @@ describe('Nighttime deposition, resting, midnight processing, and sunrise wake (
         flowerGenome: flower.genome,
         hasPollen: true,
       },
+      lastVisitedFlowerId: 'f-1',
+      visitedFlowerIdsToday: new Set(['f-1', 'f-other']),
     });
     const returningSurvivor = makeBee('bee-ret', hive.id, {
       position: { x: 40, z: 50 },
@@ -746,10 +855,12 @@ describe('Nighttime deposition, resting, midnight processing, and sunrise wake (
     expect(world.bees.has('bee-starve')).toBe(false);
     expect(world.bees.size).toBe(3);
 
-    // Resting survivor stayed resting, counters reset, credit preserved
+    // Resting survivor stayed resting, counters reset, visit history cleared, credit preserved
     expect(restingSurvivor.state).toBe('resting_in_hive');
     expect(restingSurvivor.dailyNectarCollected).toBe(0);
     expect(restingSurvivor.pollenMemory).toBeNull();
+    expect(restingSurvivor.lastVisitedFlowerId).toBeNull();
+    expect(restingSurvivor.visitedFlowerIdsToday.size).toBe(0);
     expect(restingSurvivor.depositedNectarCredit).toBe(2);
 
     // Returning survivor stays returning_to_hive_for_night despite dailyNectarCollected resetting to 0
@@ -792,6 +903,7 @@ describe('Nighttime deposition, resting, midnight processing, and sunrise wake (
         flowerGenome: flower.genome,
         hasPollen: true,
       },
+      visitedFlowerIdsToday: new Set(['f-1']),
     });
     const lateReturner = makeBee('bee-late', hive.id, {
       position: { x: 20.1, z: 50 },
@@ -822,9 +934,10 @@ describe('Nighttime deposition, resting, midnight processing, and sunrise wake (
     expect(restingBee.state).toBe('searching');
     expect(lateReturner.state).toBe('returning_to_hive');
 
-    // NO biological counters were reset at sunrise
+    // NO biological counters or daily visit history were reset at sunrise
     expect(restingBee.dailyNectarCollected).toBe(1);
     expect(restingBee.pollenMemory).not.toBeNull();
+    expect(restingBee.visitedFlowerIdsToday.has('f-1')).toBe(true);
     expect(flower.remainingNectarVisits).toBe(2);
     expect(hive.dailyBirths).toBe(2);
     expect(hive.dailyDeaths).toBe(1);

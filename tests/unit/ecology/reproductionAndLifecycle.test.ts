@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createSimulationConfig } from '../../../src/shared/config.ts';
 import type { BeeGenome } from '../../../src/shared/types.ts';
 import {
   createEcologyStepDelegate,
@@ -291,6 +292,50 @@ describe('Bee reproduction (ECO-54 through ECO-69)', () => {
     expect(worldPop.dailyEvents.beeReproductionLimitFailures).toBe(1);
     harnessPop.applyPendingBirths();
     expect(worldPop.bees.size).toBe(50);
+  });
+
+  it('enforces global maxBees across hives with pending births while consuming credit and recording limit failures', () => {
+    const config = createSimulationConfig({
+      population: { maxBees: 3 },
+    });
+    const hive1 = makeHive('hive-1', { position: { x: 20, z: 20 } });
+    const hive2 = makeHive('hive-2', { position: { x: 80, z: 80 } });
+    // 2 living bees (1 per hive) with maxBees = 3 -> room for 1 birth globally across BOTH hives
+    const bee1 = makeBee('bee-1', hive1.id, {
+      position: { x: 20, z: 20 },
+      state: 'depositing',
+      carriedNectar: 5,
+    });
+    const bee2 = makeBee('bee-2', hive2.id, {
+      position: { x: 80, z: 80 },
+      state: 'depositing',
+      carriedNectar: 5,
+    });
+
+    const world = makeWorldState({
+      config,
+      hives: [hive1, hive2],
+      bees: [bee1, bee2],
+    });
+    const harness = makeMockStepContext({
+      world,
+      rng: createControlledRng({ defaultBool: true }),
+    });
+    const delegate = createEcologyStepDelegate(makeMockGenetics());
+
+    delegate.updateBeesAndInteractions(harness.ctx);
+
+    // bee1 queues the single global slot; bee2 consumes its 5 credit and records a limit failure
+    expect(harness.pendingBeeBirths).toHaveLength(1);
+    expect(harness.pendingBeeBirths[0]?.hiveId).toBe(hive1.id);
+    expect(bee1.depositedNectarCredit).toBe(0);
+    expect(bee2.depositedNectarCredit).toBe(0);
+    expect(bee1.offspringCount).toBe(1);
+    expect(bee2.offspringCount).toBe(0);
+    expect(world.dailyEvents.beeReproductionLimitFailures).toBe(1);
+
+    harness.applyPendingBirths();
+    expect(world.bees.size).toBe(3);
   });
 });
 
