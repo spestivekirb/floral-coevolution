@@ -140,13 +140,31 @@
   font-variant-numeric: tabular-nums;
 }
 
+.fc-active-seed {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
+  background: rgba(30, 41, 59, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.fc-active-seed code {
+  color: #f8fafc;
+  user-select: all;
+}
+
 .fc-seed-label {
   color: #cbd5e1;
   font-size: 0.8rem;
 }
 
 .fc-seed-input {
-  width: 7.5rem;
+  width: 8.5rem;
   padding: 0.3rem 0.5rem;
   border-radius: 6px;
   border: 1px solid rgba(148, 163, 184, 0.35);
@@ -154,6 +172,11 @@
   color: #f8fafc;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.8rem;
+}
+
+.fc-seed-input::placeholder {
+  color: #64748b;
+  font-family: inherit;
 }
 
 /* Panels */
@@ -601,9 +624,42 @@
   color: #94a3b8;
 }
 
+.fc-cap-control-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .fc-range-input {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
   accent-color: #3b82f6;
   cursor: pointer;
+}
+
+.fc-cap-number-input {
+  width: 4.5rem;
+  flex-shrink: 0;
+  padding: 0.22rem 0.4rem;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.fc-cap-number-input-invalid {
+  border-color: #f87171;
+  outline: 1px solid rgba(248, 113, 113, 0.45);
+}
+
+.fc-cap-error {
+  margin: 0;
+  color: #fca5a5;
+  font-size: 0.72rem;
+  line-height: 1.3;
 }

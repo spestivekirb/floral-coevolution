@@ -1,9 +1,12 @@
 export {
+  parsePopulationCapDraft,
   SidePanelControls,
+  type PopulationCapDraftResult,
   type SidePanelControlsProps,
 } from './controls/SidePanelControls.tsx';
 
 export {
+  parseSeedInput,
   SimulationControls,
   type SimulationControlsProps,
 } from './controls/SimulationControls.tsx';
